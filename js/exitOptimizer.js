@@ -154,11 +154,13 @@ export function applyExitPlacement(maze, shape, options = {}) {
   const wallWidth = pathWidth * wallRatio;
   const margin = pathWidth * 0.5 + wallWidth;
 
-  // 1. Extract the pure interior undirected tree (dropping exterior doorway stub tips)
+  // 1. Extract the pure interior undirected tree (dropping ALL exterior doorway stub nodes
+  //    that extend into the outer wall margin, so old doorway stubs never remain as fake exits!)
+  const interiorSdfCutoff = -(pathWidth * 0.5 + wallWidth * 0.85);
   const isInt = new Uint8Array(nodes.length);
   for (let i = 0; i < nodes.length; i++) {
     if (i === entranceId || i === exitId) continue;
-    if (shape.sdf(nodes[i].x, nodes[i].y) < -0.5) isInt[i] = 1;
+    if (shape.sdf(nodes[i].x, nodes[i].y) <= interiorSdfCutoff) isInt[i] = 1;
   }
 
   // Locate the original interior entrance attachment node

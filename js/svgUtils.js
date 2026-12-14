@@ -106,9 +106,10 @@ export function computePathLength(nodes, nodeIds) {
  */
 export function computeSmartLabelPositions(maze, shape) {
   const { width, height, nodes, entranceId, exitId } = maze;
-  const hw = 22; // half-width of badge in SVG px
-  const hh = 12; // half-height of badge in SVG px
-  const padSdf = 5; // minimum clearance outside silhouette
+  const k = Math.max(width, height) / 800;
+  const hw = 28 * k; // half-width of badge in SVG px (fits IN/OUT & ENTRÉE/SORTIE)
+  const hh = 13 * k; // half-height of badge in SVG px
+  const padSdf = 6 * k; // minimum clearance outside silhouette
 
   function getDoorwayInfo(endNodeId) {
     const endN = nodes[endNodeId];
@@ -151,7 +152,7 @@ export function computeSmartLabelPositions(maze, shape) {
 
   function isClearOfOther(cx, cy, other) {
     if (!other) return true;
-    return Math.abs(cx - other.x) >= hw * 2 + 8 || Math.abs(cy - other.y) >= hh * 2 + 6;
+    return Math.abs(cx - other.x) >= hw * 2 + 8 * k || Math.abs(cy - other.y) >= hh * 2 + 6 * k;
   }
 
   function minBoxSdf(cx, cy) {
@@ -174,12 +175,12 @@ export function computeSmartLabelPositions(maze, shape) {
   function placeOne(info, other) {
     if (!info) return null;
     const { ax, ay, baseAngle } = info;
-    const dists = [26, 36, 48, 62, 78, 96, 118, 142];
+    const dists = [28, 38, 50, 64, 80, 98, 120, 146].map((d) => d * k);
     const angleSteps = [0, 0.25, -0.25, 0.52, -0.52, 0.85, -0.85, 1.22, -1.22, 1.6, -1.6, 2.1, -2.1];
 
     // Allow badges slightly outside a rectangle border (since SVG markers float around frame),
     // while keeping non-rect badges comfortably inside the canvas area
-    const boundPad = shape.isRect ? 46 : -6;
+    const boundPad = shape.isRect ? 46 * k : -6 * k;
     const minX = -boundPad + hw * 0.5;
     const maxX = width + boundPad - hw * 0.5;
     const minY = -boundPad + hh * 0.5;
@@ -203,7 +204,7 @@ export function computeSmartLabelPositions(maze, shape) {
         if (clearSdf < padSdf) continue;
 
         // Prefer close distance, aligned with outward normal, and generous clearance
-        const score = dist + Math.abs(aOff) * 26 - Math.min(clearSdf, 24) * 0.4;
+        const score = dist + Math.abs(aOff) * 26 * k - Math.min(clearSdf, 24 * k) * 0.4;
         if (score < bestScore) {
           bestScore = score;
           best = {
@@ -212,25 +213,26 @@ export function computeSmartLabelPositions(maze, shape) {
             anchorX: ax,
             anchorY: ay,
             dist,
-            needsLeader: dist > 42 || Math.abs(aOff) > 0.65,
+            needsLeader: dist > 44 * k || Math.abs(aOff) > 0.65,
           };
         }
       }
       // Once we find a clean spot at a close distance ring, stop searching far rings
-      if (best && dist >= 36) break;
+      if (best && dist >= 38 * k) break;
     }
 
     if (best) return best;
 
     // Fallback: relax clearance slightly if a tiny hole or cramped corner couldn't fit padSdf
-    const fx = ax + info.ux * 34;
-    const fy = ay + info.uy * 34;
+    const fallbackDist = 36 * k;
+    const fx = ax + info.ux * fallbackDist;
+    const fy = ay + info.uy * fallbackDist;
     return {
       x: fx,
       y: fy,
       anchorX: ax,
       anchorY: ay,
-      dist: 34,
+      dist: fallbackDist,
       needsLeader: false,
     };
   }

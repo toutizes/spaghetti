@@ -176,7 +176,7 @@ export function generateReactionMaze(userParams = {}) {
     const row = y * gw;
     for (let x = 1; x < gw - 1; x++) {
       const px = margin + (x - 1) * scaleX;
-      if (shape.isRect || shape.sdf(px, py) <= -wallWidth * 0.35) {
+      if (shape.isRect || shape.sdf(px, py) <= -(margin - cellPx * 0.35)) {
         inShape[row + x] = 1;
       }
     }
@@ -645,7 +645,7 @@ export function generateReactionMaze(userParams = {}) {
     const vv = verts[v];
     const mx = (vu.x + vv.x) * 0.5;
     const my = (vu.y + vv.y) * 0.5;
-    if (!shape.isRect && shape.sdf(mx, my) > -margin * 0.4) return false;
+    if (!shape.isRect && shape.sdf(mx, my) > -margin) return false;
     const halfD = Math.hypot(vv.x - vu.x, vv.y - vu.y) * 0.5;
     const minThirdD2 = (S * 0.68) ** 2;
 
@@ -878,6 +878,20 @@ export function generateReactionMaze(userParams = {}) {
     }
   }
 
+  // Clamp all interior nodes (including dead-end tips & junctions) strictly inside `margin`
+  // so no white path cap can ever punch through the outer black silhouette as a fake exit.
+  const clampAllInterior = () => {
+    for (let i = 1; i < rNodes.length; i++) {
+      const nd = rNodes[i];
+      if (shape.sdf(nd.x, nd.y) > -margin) {
+        const c = shape.clampInside(nd.x, nd.y, margin);
+        nd.x = c.x;
+        nd.y = c.y;
+      }
+    }
+  };
+  clampAllInterior();
+
   // Clearance-safe Laplacian curve smoothing to eliminate pixel staircase completely
   if (smoothIterations > 0 && rNodes.length > 3) {
     const smoothMinD2 = (S * 0.94) ** 2;
@@ -958,6 +972,8 @@ export function generateReactionMaze(userParams = {}) {
       }
     }
   }
+
+  clampAllInterior();
 
   // Recompute exact distFromRoot after smoothing
   rNodes[0].distFromRoot = 0;

@@ -16,12 +16,57 @@ function n(v) {
   return (Math.round(v * 1000) / 1000).toString();
 }
 
+// WinAnsi (Windows-1252) code map for characters outside ISO-8859-1 (0x00..0xFF)
+const WINANSI_EXTRA = {
+  0x20AC: 0x80, // €
+  0x201A: 0x82, // ‚
+  0x0192: 0x83, // ƒ
+  0x201E: 0x84, // „
+  0x2026: 0x85, // …
+  0x2020: 0x86, // †
+  0x2021: 0x87, // ‡
+  0x02C6: 0x88, // ˆ
+  0x2030: 0x89, // ‰
+  0x0160: 0x8A, // Š
+  0x2039: 0x8B, // ‹
+  0x0152: 0x8C, // Œ
+  0x017D: 0x8E, // Ž
+  0x2018: 0x91, // ‘
+  0x2019: 0x92, // ’
+  0x201C: 0x93, // “
+  0x201D: 0x94, // ”
+  0x2022: 0x95, // •
+  0x2013: 0x96, // –
+  0x2014: 0x97, // —
+  0x02DC: 0x98, // ˜
+  0x2122: 0x99, // ™
+  0x0161: 0x9A, // š
+  0x203A: 0x9B, // ›
+  0x0153: 0x9C, // œ
+  0x017E: 0x9E, // ž
+  0x0178: 0x9F, // Ÿ
+};
+
 function pdfEscapeText(str) {
-  return String(str)
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)')
-    .replace(/[^\x20-\x7e]/g, ' ');
+  let out = '';
+  const s = String(str);
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const cp = s.charCodeAt(i);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '(') out += '\\(';
+    else if (ch === ')') out += '\\)';
+    else if (cp >= 0x20 && cp <= 0x7e) out += ch;
+    else {
+      const winByte = cp <= 0xff ? cp : WINANSI_EXTRA[cp];
+      if (winByte != null) {
+        out += '\\' + winByte.toString(8).padStart(3, '0');
+      } else {
+        out += ' ';
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -249,7 +294,7 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
   lines.push(`1 g 0 0 ${n(pageW)} ${n(pageH)} re f`);
 
   // Subtle top title & bottom footer in Helvetica
-  const headerText = drawSolution ? `${title} - Solution` : title;
+  const headerText = drawSolution ? `${title}${options.solutionSuffix || ' - Solution'}` : title;
   lines.push('0.15 g');
   lines.push(`BT /F2 13 Tf ${n(padX)} ${n(pageH - 30)} Td (${pdfEscapeText(headerText)}) Tj ET`);
   if (subtitle) {
@@ -358,7 +403,7 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
       const by = pageH - (offY + info.y * scale);
       const ax = offX + info.anchorX * scale;
       const ay = pageH - (offY + info.anchorY * scale);
-      const bw = label.length * 5.8 + 10;
+      const bw = label.length * 5.4 + 10;
       const bh = 13.5;
       const rx = Math.max(6, Math.min(pageW - bw - 6, bx - bw * 0.5));
       const ry = Math.max(26, Math.min(pageH - bh - 34, by - bh * 0.5));
@@ -369,12 +414,12 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
       }
       lines.push(`${fillRGB} rg ${strokeRGB} RG 0.7 w ${n(rx)} ${n(ry)} ${n(bw)} ${n(bh)} re B`);
       lines.push('1 g');
-      lines.push(`BT /F2 7.8 Tf ${n(rx + 5)} ${n(ry + 3.8)} Td (${label}) Tj ET`);
+      lines.push(`BT /F2 7.8 Tf ${n(rx + 5)} ${n(ry + 3.8)} Td (${pdfEscapeText(label)}) Tj ET`);
       lines.push('Q');
     };
 
-    drawBadge(inLabel, 'IN', '0.09 0.64 0.29', '0.08 0.50 0.24');
-    drawBadge(outLabel, 'OUT', '0.86 0.15 0.15', '0.72 0.11 0.11');
+    drawBadge(inLabel, options.inLabelText || 'IN', '0.09 0.64 0.29', '0.08 0.50 0.24');
+    drawBadge(outLabel, options.outLabelText || 'OUT', '0.86 0.15 0.15', '0.72 0.11 0.11');
   }
 
   return lines.join('\n');
@@ -435,8 +480,8 @@ async function assemblePDF(pageStreams, pageW, pageH) {
 
   writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   writeObj(2, `<< /Type /Pages /Kids [ ${pageKids.join(' ')} ] /Count ${numPages} >>`);
-  writeObj(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  writeObj(4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  writeObj(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  writeObj(4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
 
   for (let p = 0; p < numPages; p++) {
     const pageId = 5 + p * 2;
@@ -497,10 +542,10 @@ export async function buildMazePDF(maze, shape, options = {}) {
   const pageW = isLandscape ? 792 : 612;
   const pageH = isLandscape ? 612 : 792;
 
-  const shapeLabel = (maze.shapeId || 'rectangle').replace(/^./, (c) => c.toUpperCase());
-  const title = `Spaghetti Maze (${shapeLabel})`;
+  const shapeLabel = options.shapeLabel || (maze.shapeId || 'rectangle').replace(/^./, (c) => c.toUpperCase());
+  const title = options.title || `Spaghetti Maze (${shapeLabel})`;
   const forks = maze.stats?.decisionForks != null ? ` - ${maze.stats.decisionForks} tricky forks` : '';
-  const subtitle = `Seed #${seed} - ${algoLabel}${forks}`;
+  const subtitle = options.subtitle || `Seed #${seed} - ${algoLabel}${forks}`;
 
   const pageOpts = {
     ...options,

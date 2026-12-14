@@ -8,6 +8,7 @@ import { buildAdaptiveRibbons } from './adaptivePath.js';
 import { applyExitPlacement } from './exitOptimizer.js';
 import { buildMazePDF } from './pdfExport.js';
 import { pointsToSmoothSVGPath, buildStandaloneSVG, computeSmartLabelPositions } from './svgUtils.js';
+import { initI18n, t, getCurrentLanguage, setLanguage, applyTranslations } from './i18n.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ANIMATION_DURATION_SEC = 15.0; // 10x slower progressive strand-growth playback
@@ -24,6 +25,8 @@ const shapeButtons = document.querySelectorAll('.shape-btn[data-shape]');
 const uploadTile = document.getElementById('upload-tile');
 const uploadPill = document.getElementById('upload-pill');
 const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
+const orientationButtons = document.querySelectorAll('.mode-btn[data-orientation]');
+const langButtons = document.querySelectorAll('.lang-btn[data-lang]');
 const inputShapeFile = document.getElementById('input-shape-file');
 const uploadName = document.getElementById('upload-name');
 
@@ -48,7 +51,6 @@ const togglePdfSolution = document.getElementById('toggle-pdf-solution');
 // Shared controls
 const ctrlPathWidth = document.getElementById('ctrl-pathWidth');
 const ctrlWallRatio = document.getElementById('ctrl-wallRatio');
-const ctrlSize = document.getElementById('ctrl-size');
 const toggleBgBlack = document.getElementById('toggle-bg-black');
 
 const valPathWidth = document.getElementById('val-pathWidth');
@@ -121,8 +123,14 @@ const statTime = document.getElementById('stat-time');
 const statScore = document.getElementById('stat-score');
 
 // State
+const ORIENTATION_SIZES = {
+  portrait: { width: 1200, height: 1600 },
+  landscape: { width: 1600, height: 1200 },
+  square: { width: 1380, height: 1380 },
+};
 let currentAlgo = 'voronoi'; // Start on #2 (user's favorite!)
 let currentShapeId = 'profile';
+let currentOrientation = 'portrait';
 let displayMode = 'adaptive'; // 'primal' | 'adaptive' | 'dual'
 let customImageEl = null;
 let customImageLabel = '';
@@ -146,8 +154,19 @@ function getBgMode() {
 }
 
 function getCanvasSize() {
-  const [wStr, hStr] = ctrlSize.value.split('x');
-  return { width: parseInt(wStr, 10), height: parseInt(hStr, 10) };
+  return ORIENTATION_SIZES[currentOrientation] || ORIENTATION_SIZES.portrait;
+}
+
+function setOrientation(orientation, shouldRegen = true) {
+  currentOrientation = ORIENTATION_SIZES[orientation] ? orientation : 'portrait';
+  orientationButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.orientation === currentOrientation);
+  });
+  if (shouldRegen) {
+    customEntryTarget = null;
+    customExitTarget = null;
+    regenerate({ newSeed: false, animate: false });
+  }
 }
 
 function getActiveShape() {
@@ -280,15 +299,17 @@ function setShape(shapeId) {
   customExitTarget = null;
   setPickMode(null);
 
-  // Auto-select natural canvas orientation per shape (user can still override Size afterward)
+  // Auto-select natural canvas orientation per shape (user can still override Orientation afterward)
   if (shapeId === 'custom' && customImageEl) {
     const iw = customImageEl.naturalWidth || customImageEl.width || 1;
     const ih = customImageEl.naturalHeight || customImageEl.height || 1;
-    ctrlSize.value = ih > iw * 1.05 ? '600x800' : '840x600';
+    if (ih > iw * 1.1) setOrientation('portrait', false);
+    else if (iw > ih * 1.1) setOrientation('landscape', false);
+    else setOrientation('square', false);
   } else if (PORTRAIT_SHAPES.has(shapeId)) {
-    ctrlSize.value = '600x800';
+    setOrientation('portrait', false);
   } else {
-    ctrlSize.value = '840x600';
+    setOrientation('landscape', false);
   }
 
   shapeButtons.forEach((btn) => {
@@ -313,7 +334,7 @@ function setPickMode(mode) {
 
 function setAnimateButtonState(running) {
   if (btnStageAnimate) {
-    btnStageAnimate.textContent = running ? '■ Stop' : '▶ Animate';
+    btnStageAnimate.textContent = running ? t('toolbar.stop') : t('toolbar.animate');
   }
 }
 
@@ -357,6 +378,7 @@ function positionMarkers(maze) {
     el.style.transform = 'translate(-50%, -50%)';
 
     if (info.needsLeader) {
+      const k = Math.max(maze.width, maze.height) / 800;
       let g = svgEl.querySelector('#marker-leaders');
       if (!g) {
         g = createSVGEl('g', { id: 'marker-leaders', 'pointer-events': 'none' });
@@ -368,22 +390,43 @@ function positionMarkers(maze) {
         x2: info.anchorX,
         y2: info.anchorY,
         stroke: color,
-        'stroke-width': 1.75,
-        'stroke-dasharray': '3 2.5',
+        'stroke-width': +(1.75 * k).toFixed(2),
+        'stroke-dasharray': `${(3 * k).toFixed(2)} ${(2.5 * k).toFixed(2)}`,
         'stroke-linecap': 'round',
         opacity: '0.85',
       }));
       g.appendChild(createSVGEl('circle', {
         cx: info.anchorX,
         cy: info.anchorY,
-        r: 3,
+        r: +(3 * k).toFixed(2),
         fill: color,
       }));
     }
   };
 
-  applyBadge(markerIn, inLabel, 'IN', '#16a34a');
-  applyBadge(markerOut, outLabel, 'OUT', '#dc2626');
+  applyBadge(markerIn, inLabel, t('markers.in'), '#16a34a');
+  applyBadge(markerOut, outLabel, t('markers.out'), '#dc2626');
+}
+
+function updateFooterPills(maze) {
+  if (!maze) return;
+  const { stats } = maze;
+  if (footForks) footForks.textContent = t('footer.forks', { count: stats.decisionForks ?? 0 });
+  if (footPacking) footPacking.textContent = t('footer.packed', { pct: stats.coveragePct });
+  if (footSeed) footSeed.textContent = t('footer.seed', { seed: inputSeed.value });
+}
+
+function syncLanguageUI() {
+  const lang = getCurrentLanguage();
+  applyTranslations(document);
+  langButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.lang === lang);
+  });
+  setAnimateButtonState(animFrameId != null);
+  if (currentMaze) {
+    updateFooterPills(currentMaze);
+    positionMarkers(currentMaze);
+  }
 }
 
 function setDisplayMode(mode) {
@@ -453,9 +496,7 @@ function renderMaze(maze, { animate = false } = {}) {
   statSolution.textContent = `${stats.solutionLength} px`;
   statForks.textContent = stats.decisionForks != null ? `${stats.decisionForks}` : '—';
   statScore.textContent = stats.trapScore != null ? `${stats.trapScore}` : '—';
-  if (footForks) footForks.textContent = `${stats.decisionForks ?? 0} tricky forks`;
-  if (footPacking) footPacking.textContent = `${stats.coveragePct}% packed`;
-  if (footSeed) footSeed.textContent = `Seed #${inputSeed.value}`;
+  updateFooterPills(maze);
   if (btnStageSolution) btnStageSolution.classList.toggle('active', toggleSolution.checked);
 
   // =========================================================================
@@ -911,6 +952,17 @@ modeButtons.forEach((btn) => {
   btn.addEventListener('click', () => setDisplayMode(btn.dataset.mode));
 });
 
+orientationButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setOrientation(btn.dataset.orientation, true));
+});
+
+langButtons.forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    await setLanguage(btn.dataset.lang);
+    syncLanguageUI();
+  });
+});
+
 inputShapeFile.addEventListener('change', (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
@@ -989,7 +1041,9 @@ let debounceTimer = null;
 function scheduleRegen() {
   updateLabels();
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => regenerate({ newSeed: false, animate: false }), 75);
+  const pw = parseFloat(ctrlPathWidth.value);
+  const delay = pw <= 7 ? 160 : 75;
+  debounceTimer = setTimeout(() => regenerate({ newSeed: false, animate: false }), delay);
 }
 
 [
@@ -1018,12 +1072,6 @@ function scheduleRegen() {
   ctrlRdSmooth,
 ].forEach((el) => el.addEventListener('input', scheduleRegen));
 
-ctrlSize.addEventListener('change', () => {
-  customEntryTarget = null;
-  customExitTarget = null;
-  regenerate({ newSeed: false, animate: false });
-});
-
 toggleBgBlack.addEventListener('change', () => {
   if (currentMaze) renderMaze(currentMaze, { animate: false });
 });
@@ -1046,12 +1094,12 @@ if (btnStagePdf) {
   const pdfTab = window.open('about:blank', '_blank');
 
   const shape = getActiveShape();
-  const algoNames = {
-    streamlines: 'Branching Streamlines',
-    voronoi: 'Poisson-Disk Voronoi',
-    elastic: 'Elastic Curve Packing',
-    reaction: 'Reaction-Diffusion',
-  };
+  const shapeKey = currentMaze.shapeId || 'rectangle';
+  const shapeLabel = t(`shapes.${shapeKey}`, {
+    defaultValue: shapeKey.replace(/^./, (c) => c.toUpperCase()),
+  });
+  const algoLabel = t(`algos.${currentAlgo}`, { defaultValue: currentAlgo });
+  const forksText = t('pdf.forks', { count: currentMaze.stats?.decisionForks ?? 0 });
 
   try {
     const pdfBytes = await buildMazePDF(currentMaze, shape, {
@@ -1062,7 +1110,13 @@ if (btnStagePdf) {
       includeSolutionPage: togglePdfSolution.checked,
       showMarkers: toggleMarkers.checked,
       seed: inputSeed.value,
-      algoLabel: algoNames[currentAlgo] || currentAlgo,
+      algoLabel,
+      shapeLabel,
+      title: t('pdf.title', { shape: shapeLabel }),
+      solutionSuffix: t('pdf.solutionSuffix'),
+      subtitle: t('pdf.subtitle', { seed: inputSeed.value, algo: algoLabel, forks: forksText }),
+      inLabelText: t('markers.in'),
+      outLabelText: t('markers.out'),
     });
 
     const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
@@ -1103,7 +1157,7 @@ if (btnDownload) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `spaghetti-maze-${currentAlgo}-${displayMode}-${currentMaze.shapeId || 'rect'}-seed${inputSeed.value}.svg`;
+  a.download = `${t('pdf.filePrefix')}-${currentAlgo}-${displayMode}-${currentMaze.shapeId || 'rect'}-seed${inputSeed.value}.svg`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -1128,7 +1182,10 @@ if (btnCloseAdvanced) {
   btnCloseAdvanced.addEventListener('click', () => setAdvancedOpen(false));
 }
 
-// Initial render (default to #2 Poisson-Disk Voronoi since user liked it best)
-setAlgorithm('voronoi', false);
-updateLabels();
-regenerate({ newSeed: false, animate: false });
+// Initial render (default to #2 Poisson-Disk Voronoi + i18next language detection)
+initI18n().then(() => {
+  syncLanguageUI();
+  setAlgorithm('voronoi', false);
+  updateLabels();
+  regenerate({ newSeed: false, animate: false });
+});
