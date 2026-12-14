@@ -290,8 +290,25 @@
             <label>Render Style</label>
           </div>
           <div class="mode-toggle" id="display-mode-toggle">
-            <button class="mode-btn" data-mode="primal">Fixed White Path</button>
-            <button class="mode-btn active" data-mode="dual">Dual (Fixed Walls)</button>
+            <button class="mode-btn" data-mode="primal">Fixed Path</button>
+            <button class="mode-btn active" data-mode="adaptive">Adaptive Path</button>
+            <button class="mode-btn" data-mode="dual">Dual Walls</button>
+          </div>
+        </div>
+        <div class="algo-controls" id="adaptive-controls">
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-maxWiden">Max Path Widen</label>
+              <span id="val-maxWiden">1.90×</span>
+            </div>
+            <input id="ctrl-maxWiden" type="range" min="1.15" max="2.80" step="0.05" value="1.90" />
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-maxSlope">Widening Rate</label>
+              <span id="val-maxSlope">0.14</span>
+            </div>
+            <input id="ctrl-maxSlope" type="range" min="0.04" max="0.35" step="0.01" value="0.14" />
           </div>
         </div>
         <div class="control">

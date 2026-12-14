@@ -4,6 +4,7 @@ import { generateElasticMaze, ELASTIC_DEFAULTS } from './algos/elasticGrowth.js'
 import { generateReactionMaze, REACTION_DEFAULTS } from './algos/reactionDiffusion.js';
 import { createBuiltinShape, createShapeFromImage } from './shapes.js';
 import { buildDualWalls } from './dualWalls.js';
+import { buildAdaptiveRibbons } from './adaptivePath.js';
 import { pointsToSmoothSVGPath, buildStandaloneSVG } from './svgUtils.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -33,9 +34,14 @@ const ctrlPathWidth = document.getElementById('ctrl-pathWidth');
 const ctrlWallRatio = document.getElementById('ctrl-wallRatio');
 const ctrlSize = document.getElementById('ctrl-size');
 const ctrlBgMode = document.getElementById('ctrl-bgMode');
+const adaptiveControlsEl = document.getElementById('adaptive-controls');
+const ctrlMaxWiden = document.getElementById('ctrl-maxWiden');
+const ctrlMaxSlope = document.getElementById('ctrl-maxSlope');
 
 const valPathWidth = document.getElementById('val-pathWidth');
 const valWallRatio = document.getElementById('val-wallRatio');
+const valMaxWiden = document.getElementById('val-maxWiden');
+const valMaxSlope = document.getElementById('val-maxSlope');
 
 // Algorithm #1 (Streamlines) controls
 const ctrlTurnRadius = document.getElementById('ctrl-turnRadiusFactor');
@@ -104,7 +110,7 @@ const statTime = document.getElementById('stat-time');
 // State
 let currentAlgo = 'voronoi'; // Start on #2 (user's favorite!)
 let currentShapeId = 'rectangle';
-let displayMode = 'dual'; // 'primal' (fixed white path) | 'dual' (fixed black walls)
+let displayMode = 'adaptive'; // 'primal' | 'adaptive' | 'dual'
 let customImageEl = null;
 let customImageLabel = '';
 let cachedShapeKey = '';
@@ -116,6 +122,8 @@ let pickMode = null; // 'in' | 'out' | null
 
 let currentMaze = null;
 let currentDualWalls = null;
+let currentAdaptiveRibbons = null;
+let currentAdaptiveKey = '';
 let animFrameId = null;
 
 function getCanvasSize() {
@@ -233,6 +241,10 @@ function updateLabels() {
   valRdIterations.textContent = ctrlRdIterations.value;
   valWavelengthScale.textContent = `${parseFloat(ctrlWavelengthScale.value).toFixed(2)}×`;
   valRdSmooth.textContent = ctrlRdSmooth.value;
+
+  // Adaptive path labels
+  valMaxWiden.textContent = `${parseFloat(ctrlMaxWiden.value).toFixed(2)}×`;
+  valMaxSlope.textContent = parseFloat(ctrlMaxSlope.value).toFixed(2);
 }
 
 function setAlgorithm(algo, shouldRegen = true) {
@@ -351,6 +363,7 @@ function setDisplayMode(mode) {
   modeButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
+  adaptiveControlsEl.classList.toggle('hidden', mode !== 'adaptive');
   if (currentMaze) {
     renderMaze(currentMaze, { animate: false });
   }
@@ -364,11 +377,25 @@ function getDualWallsForCurrentMaze() {
   return currentDualWalls;
 }
 
+function getAdaptiveRibbonsForCurrentMaze() {
+  if (!currentMaze) return null;
+  const maxWiden = parseFloat(ctrlMaxWiden.value);
+  const maxSlope = parseFloat(ctrlMaxSlope.value);
+  const key = `${maxWiden.toFixed(2)}|${maxSlope.toFixed(2)}`;
+  if (!currentAdaptiveRibbons || currentAdaptiveKey !== key) {
+    currentAdaptiveRibbons = buildAdaptiveRibbons(currentMaze, getActiveShape(), { maxWiden, maxSlope });
+    currentAdaptiveKey = key;
+  }
+  return currentAdaptiveRibbons;
+}
+
 function renderMaze(maze, { animate = false } = {}) {
   stopAnimation();
   if (currentMaze !== maze) {
     currentMaze = maze;
     currentDualWalls = null;
+    currentAdaptiveRibbons = null;
+    currentAdaptiveKey = '';
   }
 
   const {
@@ -584,9 +611,13 @@ function renderMaze(maze, { animate = false } = {}) {
   }
 
   // =========================================================================
-  // PRIMAL DISPLAY MODE: Fixed-Width White Spaghetti Paths on Black
+  // PRIMAL OR ADAPTIVE PATH MODE: White Spaghetti Paths on Black
   // =========================================================================
-  statTime.textContent = `${stats.elapsedMs} ms`;
+  const isAdaptive = displayMode === 'adaptive';
+  const adaptiveData = isAdaptive ? getAdaptiveRibbonsForCurrentMaze() : null;
+  statTime.textContent = isAdaptive
+    ? `${stats.elapsedMs + adaptiveData.stats.elapsedMs} ms`
+    : `${stats.elapsedMs} ms`;
   const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';
 
   if (useSilhouette) {
@@ -628,6 +659,11 @@ function renderMaze(maze, { animate = false } = {}) {
   const pathsGroup = createSVGEl('g', pathGroupAttrs);
   svgEl.appendChild(pathsGroup);
 
+  const ribbonGroupAttrs = { fill: '#ffffff', stroke: 'none' };
+  if (useSilhouette) ribbonGroupAttrs['clip-path'] = 'url(#shape-clip)';
+  const ribbonsGroup = createSVGEl('g', ribbonGroupAttrs);
+  svgEl.appendChild(ribbonsGroup);
+
   const solGroupAttrs = { id: 'solution-layer' };
   if (useSilhouette) solGroupAttrs['clip-path'] = 'url(#shape-clip)';
   const solGroup = createSVGEl('g', solGroupAttrs);
@@ -649,16 +685,36 @@ function renderMaze(maze, { animate = false } = {}) {
     }));
   }
 
-  const validBranches = branches.filter((b) => b.length >= 2);
+  // Map branch index -> adaptive ribbon d string for instant lookup (and animation)
+  const ribbonByBranch = new Map();
+  if (isAdaptive && adaptiveData) {
+    for (let i = 0; i < adaptiveData.ribbons.length; i++) {
+      ribbonByBranch.set(adaptiveData.ribbons[i].branchIdx, adaptiveData.ribbons[i].d);
+    }
+  }
+
+  const validBranchEntries = [];
+  for (let i = 0; i < branches.length; i++) {
+    if (branches[i].length >= 2) validBranchEntries.push({ idx: i, nodes: branches[i] });
+  }
 
   if (!animate) {
     const frag = document.createDocumentFragment();
-    for (let i = 0; i < validBranches.length; i++) {
-      const pts = validBranches[i].map((id) => nodes[id]);
+    for (let i = 0; i < validBranchEntries.length; i++) {
+      const pts = validBranchEntries[i].nodes.map((id) => nodes[id]);
       const d = pointsToSmoothSVGPath(pts, subsample, tension);
       frag.appendChild(createSVGEl('path', { d }));
     }
     pathsGroup.appendChild(frag);
+
+    if (isAdaptive && adaptiveData) {
+      const rFrag = document.createDocumentFragment();
+      for (let i = 0; i < adaptiveData.ribbons.length; i++) {
+        rFrag.appendChild(createSVGEl('path', { d: adaptiveData.ribbons[i].d }));
+      }
+      ribbonsGroup.appendChild(rFrag);
+    }
+
     drawSolution();
     return;
   }
@@ -680,15 +736,17 @@ function renderMaze(maze, { animate = false } = {}) {
   const totalLen = Math.max(100, stats.totalPathLength || 1000);
   const speedPxPerSec = totalLen / ANIMATION_DURATION_SEC;
 
-  let branchIdx = 0;
+  let branchCursor = 0;
+  let activeBranchIdx = -1;
   let activePathEl = null;
   let activeLen = 0;
   let activeDrawn = 0;
   let lastTime = performance.now();
 
   function openNextBranch() {
-    while (branchIdx < validBranches.length) {
-      const pts = validBranches[branchIdx++].map((id) => nodes[id]);
+    while (branchCursor < validBranchEntries.length) {
+      const entry = validBranchEntries[branchCursor++];
+      const pts = entry.nodes.map((id) => nodes[id]);
       const d = pointsToSmoothSVGPath(pts, subsample, tension);
       const el = createSVGEl('path', { d });
       pathsGroup.appendChild(el);
@@ -696,6 +754,7 @@ function renderMaze(maze, { animate = false } = {}) {
       if (len > 0.5) {
         el.setAttribute('stroke-dasharray', `${len}`);
         el.setAttribute('stroke-dashoffset', `${len}`);
+        activeBranchIdx = entry.idx;
         activePathEl = el;
         activeLen = len;
         activeDrawn = 0;
@@ -703,6 +762,7 @@ function renderMaze(maze, { animate = false } = {}) {
       }
     }
     activePathEl = null;
+    activeBranchIdx = -1;
     return false;
   }
 
@@ -718,6 +778,10 @@ function renderMaze(maze, { animate = false } = {}) {
       if (budget >= remaining) {
         activePathEl.removeAttribute('stroke-dasharray');
         activePathEl.removeAttribute('stroke-dashoffset');
+        // In Adaptive mode, smoothly reveal the widened ribbon as each strand finishes
+        if (isAdaptive && ribbonByBranch.has(activeBranchIdx)) {
+          ribbonsGroup.appendChild(createSVGEl('path', { d: ribbonByBranch.get(activeBranchIdx) }));
+        }
         budget -= remaining;
         if (!openNextBranch()) break;
       } else {
@@ -889,6 +953,19 @@ ctrlBgMode.addEventListener('change', () => {
   if (currentMaze) renderMaze(currentMaze, { animate: false });
 });
 
+let adaptiveDebounce = null;
+function scheduleAdaptiveRerender() {
+  updateLabels();
+  clearTimeout(adaptiveDebounce);
+  adaptiveDebounce = setTimeout(() => {
+    if (currentMaze && displayMode === 'adaptive') {
+      renderMaze(currentMaze, { animate: false });
+    }
+  }, 50);
+}
+ctrlMaxWiden.addEventListener('input', scheduleAdaptiveRerender);
+ctrlMaxSlope.addEventListener('input', scheduleAdaptiveRerender);
+
 toggleSolution.addEventListener('change', () => {
   if (currentMaze) renderMaze(currentMaze, { animate: false });
 });
@@ -904,6 +981,7 @@ btnDownload.addEventListener('click', () => {
     bgMode: ctrlBgMode.value,
     displayMode,
     dualWalls: displayMode === 'dual' ? getDualWallsForCurrentMaze() : null,
+    adaptiveRibbons: displayMode === 'adaptive' ? getAdaptiveRibbonsForCurrentMaze() : null,
   });
   const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);

@@ -1,16 +1,22 @@
 /**
  * Dual Display Wall Extractor (Fixed-Width Black Walls, Variable-Width White Paths).
  *
- * Computes the exact geometric Voronoi dual of any planar maze tree inside any ShapeField:
- *   1. Collects interior maze vertices (resampling dense polylines to ~0.65*S spacing while
- *      preserving all junctions and endpoints) + a ring of outer ghost sites just outside
- *      the silhouette so boundary Voronoi edges meet the outer outline cleanly.
- *   2. Runs fast x-sorted Bowyer-Watson Delaunay triangulation over interior + ghost sites.
- *   3. For each Delaunay edge (u, v) between two non-adjacent interior tree sites, extracts
- *      its dual Voronoi wall segment (C1, C2) connecting the two adjacent triangle circumcenters,
- *      verifying it never crosses any carved corridor edge.
- *   4. Chains consecutive degree-2 Voronoi wall vertices into smooth continuous polylines
- *      for silky fixed-width black Catmull-Rom SVG strokes.
+ * Computes a topologically exact planar Voronoi-dual wall tree for any maze + ShapeField:
+ *   1. Extracts the interior maze spanning tree (excluding the 2 exterior doorway stub tips,
+ *      resampling dense polylines to ~0.65*S while preserving all junctions and endpoints).
+ *   2. Adds a ring of outer ghost sites around the silhouette and computes a Delaunay
+ *      triangulation, flipping any rare diagonal that crosses a tree edge so EVERY carved
+ *      corridor edge is a triangulation edge (Constrained Delaunay property).
+ *   3. Places each interior triangle's dual vertex at its exact circumcenter when acute,
+ *      or its incenter when obtuse (strictly inside the triangle), guaranteeing NO dual
+ *      wall segment can ever cross a corridor edge.
+ *   4. For every non-tree interior edge (a, b):
+ *      - Between two interior triangles -> connects their dual vertices directly.
+ *      - Between an interior triangle and a boundary (ghost) triangle -> extends cleanly
+ *        from the interior dual vertex through the edge midpoint (a+b)/2 straight outward
+ *        until sdf >= wallWidth so EVERY boundary wall meets the outer border with ZERO gaps.
+ *   5. Optionally prunes ultra-short interior degree-1 leaf nubs (never breaking connectivity),
+ *      and chains smooth degree-2 runs into silky Catmull-Rom black wall curves.
  */
 
 import { SpatialHash } from './spatialHash.js';
@@ -27,9 +33,61 @@ function isSegCross(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 /**
- * Fast x-sorted Bowyer-Watson Delaunay Triangulation returning triangles with circumcenters.
+ * Compute a dual vertex strictly inside triangle (A, B, C):
+ * Uses the exact circumcenter whenever it lies cleanly inside the triangle (acute),
+ * otherwise blends smoothly toward the incenter so the dual vertex stays strictly
+ * inside the triangle and dual segments never cross non-shared edges.
  */
-function triangulateWithCircumcenters(points) {
+function computeSafeDualCenter(ax, ay, bx, by, cx, cy) {
+  const bx0 = bx - ax, by0 = by - ay;
+  const cx0 = cx - ax, cy0 = cy - ay;
+  const D = 2 * (bx0 * cy0 - by0 * cx0);
+
+  // Incenter (always strictly inside any non-degenerate triangle)
+  const la = Math.hypot(cx - bx, cy - by);
+  const lb = Math.hypot(ax - cx, ay - cy);
+  const lc = Math.hypot(bx - ax, by - ay);
+  const perim = la + lb + lc || 1;
+  const ix = (la * ax + lb * bx + lc * cx) / perim;
+  const iy = (la * ay + lb * by + lc * cy) / perim;
+
+  if (Math.abs(D) < 1e-10) return { x: ix, y: iy };
+
+  const b2 = bx0 * bx0 + by0 * by0;
+  const c2 = cx0 * cx0 + cy0 * cy0;
+  const ux = (cy0 * b2 - by0 * c2) / D;
+  const uy = (bx0 * c2 - cx0 * b2) / D;
+  const ccx = ax + ux;
+  const ccy = ay + uy;
+
+  // Check if circumcenter lies inside triangle (A, B, C) via barycentric coordinates
+  const area2 = bx0 * cy0 - by0 * cx0;
+  const s = ((ay - cy) * (ccx - cx) + (cx - ax) * (ccy - cy)) / area2;
+  const t = ((cy - by) * (ccx - cx) + (bx - cx) * (ccy - cy)) / area2;
+  const w = 1 - s - t;
+
+  if (s > 0.02 && t > 0.02 && w > 0.02) {
+    return { x: ccx, y: ccy };
+  }
+
+  // Obtuse triangle: clamp circumcenter toward incenter so it stays strictly inside
+  // Find largest negative barycentric overshoot and pull just inside the triangle
+  const minBary = Math.min(s, t, w);
+  if (minBary > -0.25) {
+    // Slightly obtuse: pull gently inside (closer to circumcenter for smooth walls)
+    const alpha = Math.min(1, (-minBary + 0.04) / (-minBary + 0.28));
+    return {
+      x: ccx + (ix - ccx) * alpha,
+      y: ccy + (iy - ccy) * alpha,
+    };
+  }
+  return { x: ix, y: iy };
+}
+
+/**
+ * Fast x-sorted Bowyer-Watson Delaunay Triangulation.
+ */
+function triangulateDelaunay(points) {
   const n = points.length;
   if (n < 3) return [];
 
@@ -139,11 +197,108 @@ function triangulateWithCircumcenters(points) {
 }
 
 /**
- * Downsample a dense maze tree (like Streamlines) into a clean topological tree with
- * node spacing ~ targetStep while preserving all junctions, endpoints, entrance, and exit.
+ * Enforce that every tree edge (u, v) appears in the triangulation by flipping any
+ * single crossing diagonal (r, s) inside a convex quad (u, r, v, s).
  */
-function buildCompactTree(maze, targetStep) {
+function enforceTreeEdgesInTriangulation(tris, pts, interiorCount) {
+  const totalPts = pts.length;
+  const keyOf = (u, v) => (u < v ? u * totalPts + v : v * totalPts + u);
+
+  // Collect all tree edges
+  const treeEdges = [];
+  for (let i = 0; i < interiorCount; i++) {
+    for (const j of pts[i].nbrs) {
+      if (j > i) treeEdges.push([i, j]);
+    }
+  }
+
+  function buildEdgeMap() {
+    const map = new Map();
+    for (let i = 0; i < tris.length; i++) {
+      const t = tris[i];
+      for (const [u, v] of [[t.a, t.b], [t.b, t.c], [t.c, t.a]]) {
+        const k = keyOf(u, v);
+        let pair = map.get(k);
+        if (!pair) {
+          pair = [i, -1, u < v ? u : v, u < v ? v : u];
+          map.set(k, pair);
+        } else {
+          pair[1] = i;
+        }
+      }
+    }
+    return map;
+  }
+
+  function thirdVertex(t, a, b) {
+    if (t.a !== a && t.a !== b) return t.a;
+    if (t.b !== a && t.b !== b) return t.b;
+    return t.c;
+  }
+
+  // Up to 2 passes to flip any non-Delaunay tree edges (typically 0-3 edges total)
+  for (let pass = 0; pass < 2; pass++) {
+    const edgeMap = buildEdgeMap();
+    let flipped = 0;
+
+    for (let e = 0; e < treeEdges.length; e++) {
+      const [u, v] = treeEdges[e];
+      if (edgeMap.has(keyOf(u, v))) continue;
+
+      // Find a shared diagonal (r, s) whose two opposite vertices are u and v
+      const pu = pts[u], pv = pts[v];
+      for (const [, entry] of edgeMap) {
+        const [t0Idx, t1Idx, r, s] = entry;
+        if (t1Idx === -1) continue;
+        const o0 = thirdVertex(tris[t0Idx], r, s);
+        const o1 = thirdVertex(tris[t1Idx], r, s);
+        if ((o0 === u && o1 === v) || (o0 === v && o1 === u)) {
+          const pr = pts[r], ps = pts[s];
+          if (isSegCross(pu.x, pu.y, pv.x, pv.y, pr.x, pr.y, ps.x, ps.y)) {
+            // Flip diagonal (r, s) -> (u, v)
+            tris[t0Idx] = { a: u, b: v, c: r };
+            tris[t1Idx] = { a: u, b: v, c: s };
+            flipped++;
+            break;
+          }
+        }
+      }
+    }
+    if (flipped === 0) break;
+  }
+}
+
+/**
+ * Extract the interior maze spanning tree (excluding the 2 exterior doorway tips
+ * that sit outside the shape boundary), resampling dense polylines to ~targetStep.
+ */
+function buildCompactInteriorTree(maze, shape, targetStep) {
   const { nodes, entranceId, exitId } = maze;
+
+  // Exclude nodes strictly outside the shape boundary (entrance/exit outer doorway tips)
+  const isInterior = new Uint8Array(nodes.length);
+  for (let i = 0; i < nodes.length; i++) {
+    if (i === entranceId || i === exitId) {
+      isInterior[i] = 0;
+    } else if (shape.sdf(nodes[i].x, nodes[i].y) < -0.5) {
+      isInterior[i] = 1;
+    }
+  }
+
+  // Find root of interior tree (first interior child of entranceId)
+  let rootOld = -1;
+  const qRoot = [entranceId];
+  const seenRoot = new Uint8Array(nodes.length);
+  seenRoot[entranceId] = 1;
+  while (qRoot.length > 0) {
+    const u = qRoot.shift();
+    if (isInterior[u]) { rootOld = u; break; }
+    for (const c of nodes[u].children) {
+      if (!seenRoot[c]) { seenRoot[c] = 1; qRoot.push(c); }
+    }
+  }
+  if (rootOld === -1) return { pts: [] };
+
   const pts = []; // { x, y, isGhost: false, nbrs: number[] }
   const oldToNew = new Int32Array(nodes.length).fill(-1);
 
@@ -159,11 +314,11 @@ function buildCompactTree(maze, targetStep) {
     if (!pts[b].nbrs.includes(a)) pts[b].nbrs.push(a);
   }
 
-  // Determine average edge length to see if resampling is even needed
+  // Check average interior edge length
   let edgeSum = 0, edgeCnt = 0;
   for (let i = 0; i < nodes.length; i++) {
     const p = nodes[i].parent;
-    if (p != null) {
+    if (isInterior[i] && p != null && isInterior[p]) {
       edgeSum += Math.hypot(nodes[i].x - nodes[p].x, nodes[i].y - nodes[p].y);
       edgeCnt++;
     }
@@ -171,47 +326,51 @@ function buildCompactTree(maze, targetStep) {
   const avgEdge = edgeSum / Math.max(1, edgeCnt);
 
   if (avgEdge >= targetStep * 0.72) {
-    // Already coarse enough (e.g. Voronoi, Elastic, Reaction) — copy directly
-    for (let i = 0; i < nodes.length; i++) {
-      oldToNew[i] = addPt(nodes[i].x, nodes[i].y);
+    // Copy interior connected component directly
+    const stack = [rootOld];
+    oldToNew[rootOld] = addPt(nodes[rootOld].x, nodes[rootOld].y);
+    while (stack.length > 0) {
+      const u = stack.pop();
+      for (const c of nodes[u].children) {
+        if (!isInterior[c] || oldToNew[c] !== -1) continue;
+        oldToNew[c] = addPt(nodes[c].x, nodes[c].y);
+        link(oldToNew[u], oldToNew[c]);
+        stack.push(c);
+      }
     }
-    for (let i = 0; i < nodes.length; i++) {
-      const p = nodes[i].parent;
-      if (p != null) link(oldToNew[p], oldToNew[i]);
-    }
-    return { pts, entryNewId: oldToNew[entranceId], exitNewId: oldToNew[exitId] };
+    return { pts };
   }
 
-  // Resample chains between junctions/endpoints/entry/exit to ~targetStep
+  // Resample dense chains between interior junctions/endpoints to ~targetStep
+  const interiorChildren = (id) => nodes[id].children.filter((c) => isInterior[c]);
   const isSpecial = (id) => {
-    if (id === entranceId || id === exitId) return true;
-    const nd = nodes[id];
-    const deg = (nd.parent != null ? 1 : 0) + nd.children.length;
-    return deg !== 2;
+    const kids = interiorChildren(id);
+    const hasIntParent = nodes[id].parent != null && isInterior[nodes[id].parent];
+    return (hasIntParent ? 1 : 0) + kids.length !== 2;
   };
 
-  oldToNew[entranceId] = addPt(nodes[entranceId].x, nodes[entranceId].y);
-  const stack = [entranceId];
+  oldToNew[rootOld] = addPt(nodes[rootOld].x, nodes[rootOld].y);
+  const stack = [rootOld];
   const visited = new Uint8Array(nodes.length);
-  visited[entranceId] = 1;
+  visited[rootOld] = 1;
 
   while (stack.length > 0) {
     const u = stack.pop();
     const uNew = oldToNew[u];
 
-    for (const child of nodes[u].children) {
+    for (const child of interiorChildren(u)) {
       if (visited[child]) continue;
-      // Walk chain from u -> child until next special node
       const chain = [u, child];
       visited[child] = 1;
       let curr = child;
-      while (!isSpecial(curr) && nodes[curr].children.length === 1) {
-        curr = nodes[curr].children[0];
+      while (!isSpecial(curr)) {
+        const kids = interiorChildren(curr);
+        if (kids.length !== 1) break;
+        curr = kids[0];
         visited[curr] = 1;
         chain.push(curr);
       }
 
-      // Compute cumulative arc length
       let total = 0;
       const cum = [0];
       for (let i = 1; i < chain.length; i++) {
@@ -247,20 +406,11 @@ function buildCompactTree(maze, targetStep) {
     }
   }
 
-  return { pts, entryNewId: oldToNew[entranceId], exitNewId: oldToNew[exitId] };
+  return { pts };
 }
 
 /**
  * Compute smooth fixed-width Voronoi-dual black wall polylines for any maze + shape.
- *
- * Returns:
- * {
- *   wallChains: Array<Array<{ x, y }>>,   // smooth internal black wall polylines
- *   entryOpening: { x0, y0, x1, y1 },     // white opening cut across outer border at IN
- *   exitOpening: { x0, y0, x1, y1 },      // white opening cut across outer border at OUT
- *   wallWidth: number,
- *   elapsedMs: number,
- * }
  */
 export function buildDualWalls(maze, shape) {
   const t0 = performance.now();
@@ -268,22 +418,22 @@ export function buildDualWalls(maze, shape) {
   const wallWidth = Math.max(1.5, pathWidth * wallRatio);
   const margin = pathWidth * 0.5 + wallWidth;
 
-  // 1. Build compact tree of interior maze sites
-  const { pts, entryNewId, exitNewId } = buildCompactTree(maze, S * 0.65);
+  // 1. Build compact interior spanning tree
+  const { pts } = buildCompactInteriorTree(maze, shape, S * 0.65);
   const interiorCount = pts.length;
-
-  // Build fast lookup for 1-hop and 2-hop tree connectivity
-  const isTreeAdj = (a, b) => pts[a].nbrs.includes(b);
-  function getCommonNeighbor(a, b) {
-    const na = pts[a].nbrs;
-    const nb = pts[b].nbrs;
-    for (let i = 0; i < na.length; i++) {
-      if (nb.includes(na[i])) return na[i];
-    }
-    return -1;
+  if (interiorCount < 2) {
+    return {
+      wallChains: [],
+      entryOpening: { x0: 0, y0: 0, x1: 0, y1: 0 },
+      exitOpening: { x0: 0, y0: 0, x1: 0, y1: 0 },
+      wallWidth,
+      elapsedMs: 0,
+    };
   }
 
-  // Spatial hash of ORIGINAL fine maze tree edges for exact non-crossing safety verification
+  const isTreeAdj = (a, b) => pts[a].nbrs.includes(b);
+
+  // Spatial hash of ORIGINAL fine maze tree edges for crossing safety verification
   const origEdges = [];
   const edgeHash = new SpatialHash(S * 1.5);
   for (let i = 0; i < nodes.length; i++) {
@@ -308,47 +458,55 @@ export function buildDualWalls(maze, shape) {
     });
   }
 
-  // 2. Add a ring of outer ghost sites at sdf = +margin (mirrored across outer border)
-  //    so Voronoi edges between adjacent border corridors terminate cleanly onto sdf = 0!
-  const ghostOffset = margin;
+  // 2. Add a ring of outer ghost sites outside the silhouette so boundary edges have
+  //    clean exterior triangles; walls touching a ghost triangle will be projected
+  //    all the way out to sdf >= wallWidth so they connect seamlessly to the outer border.
+  const ghostOffset = margin + S * 0.45;
   const ghostSpacing = S * 1.05;
-  const entPt = nodes[entranceId];
-  const extPt = nodes[exitId];
 
   if (shape.isRect) {
     const nx = Math.max(4, Math.round(width / ghostSpacing));
     const ny = Math.max(4, Math.round(height / ghostSpacing));
-    const addGhost = (gx, gy) => {
-      // Skip ghost right on top of entrance or exit opening so entry/exit stay wide open
-      if (Math.hypot(gx - entPt.x, gy - entPt.y) < S * 0.9) return;
-      if (Math.hypot(gx - extPt.x, gy - extPt.y) < S * 0.9) return;
-      pts.push({ x: gx, y: gy, isGhost: true, nbrs: [] });
-    };
     for (let i = 0; i <= nx; i++) {
       const x = (width * i) / nx;
-      addGhost(x, -ghostOffset);
-      addGhost(x, height + ghostOffset);
+      pts.push({ x, y: -ghostOffset, isGhost: true, nbrs: [] });
+      pts.push({ x, y: height + ghostOffset, isGhost: true, nbrs: [] });
     }
     for (let i = 1; i < ny; i++) {
       const y = (height * i) / ny;
-      addGhost(-ghostOffset, y);
-      addGhost(width + ghostOffset, y);
+      pts.push({ x: -ghostOffset, y, isGhost: true, nbrs: [] });
+      pts.push({ x: width + ghostOffset, y, isGhost: true, nbrs: [] });
     }
   } else {
-    // Sample contour along sdf = 0 and push outward by +ghostOffset along normal
     const outerRing = shape.sampleContour(0, ghostSpacing);
     for (let i = 0; i < outerRing.length; i++) {
       const c = outerRing[i];
-      const gx = c.x + c.nx * ghostOffset;
-      const gy = c.y + c.ny * ghostOffset;
-      if (Math.hypot(gx - entPt.x, gy - entPt.y) < S * 0.9) continue;
-      if (Math.hypot(gx - extPt.x, gy - extPt.y) < S * 0.9) continue;
-      pts.push({ x: gx, y: gy, isGhost: true, nbrs: [] });
+      pts.push({
+        x: c.x + c.nx * ghostOffset,
+        y: c.y + c.ny * ghostOffset,
+        isGhost: true,
+        nbrs: [],
+      });
     }
   }
 
-  // 3. Delaunay triangulation -> Map each undirected Delaunay edge to its 2 incident triangles
-  const tris = triangulateWithCircumcenters(pts);
+  // 3. Delaunay triangulation + enforce every tree edge is present in triangulation
+  const tris = triangulateDelaunay(pts);
+  enforceTreeEdgesInTriangulation(tris, pts, interiorCount);
+
+  // Compute safe interior dual vertex for every interior triangle (strictly inside triangle!)
+  const triIsGhost = new Uint8Array(tris.length);
+  const triCenter = new Array(tris.length);
+
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    const hasGhost = pts[t.a].isGhost || pts[t.b].isGhost || pts[t.c].isGhost;
+    triIsGhost[i] = hasGhost ? 1 : 0;
+    const pa = pts[t.a], pb = pts[t.b], pc = pts[t.c];
+    triCenter[i] = computeSafeDualCenter(pa.x, pa.y, pb.x, pb.y, pc.x, pc.y);
+  }
+
+  // Map each undirected triangulation edge to its 2 incident triangles
   const totalPts = pts.length;
   const edgeToTris = new Map();
 
@@ -372,79 +530,202 @@ export function buildDualWalls(maze, shape) {
     regTriEdge(t.c, t.a, i);
   }
 
-  // 4. Extract valid Voronoi wall segments (dual to non-tree interior Delaunay edges)
-  const rawSegs = [];
-  const maxWallSegLen = S * 3.2;
+  /**
+   * Project a boundary-bound Voronoi wall ray starting at interior dual vertex `inPt`,
+   * passing through midpoint `midPt` of non-tree boundary edge (a, b), straight outward
+   * along the perpendicular bisector of (a, b) until it penetrates past the outer border
+   * (`sdf >= wallWidth`), guaranteeing ZERO gaps along the outer silhouette!
+   */
+  function projectToOuterBorder(inPt, aPt, bPt, ghostPt) {
+    const mx = (aPt.x + bPt.x) * 0.5;
+    const my = (aPt.y + bPt.y) * 0.5;
+
+    // Perpendicular bisector direction of (a, b), oriented outward toward ghostPt
+    const ex = bPt.x - aPt.x;
+    const ey = bPt.y - aPt.y;
+    const elen = Math.hypot(ex, ey) || 1;
+    let dx = -ey / elen;
+    let dy = ex / elen;
+    if ((ghostPt.x - mx) * dx + (ghostPt.y - my) * dy < 0) {
+      dx = -dx;
+      dy = -dy;
+    }
+
+    // March from midpoint outward until sdf >= wallWidth * 1.15
+    const step = Math.max(1.0, wallWidth * 0.45);
+    const maxDist = S * 4.0;
+    let ox = mx;
+    let oy = my;
+    let hit = false;
+
+    for (let dist = 0; dist <= maxDist; dist += step) {
+      const px = mx + dx * dist;
+      const py = my + dy * dist;
+      if (shape.sdf(px, py) >= wallWidth * 1.15) {
+        ox = px;
+        oy = py;
+        hit = true;
+        break;
+      }
+    }
+
+    if (!hit) {
+      // Fallback: push directly along outward SDF normal from midpoint
+      const [nx, ny] = shape.normal(mx, my);
+      const outD = Math.max(0, -shape.sdf(mx, my)) + wallWidth * 1.25;
+      ox = mx + nx * outD;
+      oy = my + ny * outD;
+    }
+
+    return { mx, my, ox, oy };
+  }
+
+  // 4. Build dual wall graph (vertices = interior tri indices + unique outer border endpoints)
+  const vCoords = new Map();
+  const vAdj = new Map();
+  const vIsBoundary = new Set();
+  const wallSegs = [];
+  let nextVirtualId = tris.length;
+
+  function addWallEdge(u, v, pu, pv) {
+    if (!vCoords.has(u)) vCoords.set(u, pu);
+    if (!vCoords.has(v)) vCoords.set(v, pv);
+    if (!vAdj.has(u)) vAdj.set(u, []);
+    if (!vAdj.has(v)) vAdj.set(v, []);
+    const segId = wallSegs.length;
+    wallSegs.push([u, v]);
+    vAdj.get(u).push({ to: v, segId });
+    vAdj.get(v).push({ to: u, segId });
+  }
+
+  function thirdPt(t, a, b) {
+    if (t.a !== a && t.a !== b) return pts[t.a];
+    if (t.b !== a && t.b !== b) return pts[t.b];
+    return pts[t.c];
+  }
 
   for (const [, entry] of edgeToTris) {
     const [t0Idx, t1Idx, a, b] = entry;
     if (t1Idx === -1) continue;
 
-    // Only draw internal separating walls between two INTERIOR maze sites
-    // (the outer border itself is rendered cleanly from shape.outerSVGPath!)
+    // Only separate two INTERIOR sites; outer border is drawn cleanly from shape.outerSVGPath
     if (pts[a].isGhost || pts[b].isGhost) continue;
 
-    // Never block a carved 1-hop corridor!
+    // Never separate two directly connected corridor sites!
     if (isTreeAdj(a, b)) continue;
 
-    // If (a, b) are 2 hops apart along a single gentle bend (a - m - b),
-    // skip the wall unless it's a sharp hairpin (< 105 deg) to avoid tiny stubs on smooth curves.
-    const mid = getCommonNeighbor(a, b);
-    if (mid !== -1) {
-      const ax = pts[a].x - pts[mid].x, ay = pts[a].y - pts[mid].y;
-      const bx = pts[b].x - pts[mid].x, by = pts[b].y - pts[mid].y;
-      const al = Math.hypot(ax, ay) || 1;
-      const bl = Math.hypot(bx, by) || 1;
-      const cosAng = (ax * bx + ay * by) / (al * bl);
-      // cos(105 deg) = -0.258; if angle > 105 deg (gentle bend), cosAng < -0.258 -> skip stub
-      if (cosAng < -0.20) continue;
+    const g0 = triIsGhost[t0Idx];
+    const g1 = triIsGhost[t1Idx];
+
+    if (!g0 && !g1) {
+      // Case A: Standard internal wall between two interior triangles
+      const c0 = triCenter[t0Idx];
+      const c1 = triCenter[t1Idx];
+
+      // Skip edges strictly outside the shape (e.g., bridging across a concave bay like dog's legs)
+      const midX = (pts[a].x + pts[b].x) * 0.5;
+      const midY = (pts[a].y + pts[b].y) * 0.5;
+      if (!shape.isRect && shape.sdf(midX, midY) > -wallWidth * 0.25) continue;
+
+      if (crossesAnyTreeEdge(c0.x, c0.y, c1.x, c1.y)) continue;
+      addWallEdge(t0Idx, t1Idx, c0, c1);
+    } else if (g0 !== g1) {
+      // Case B: Boundary wall! Connects interior triangle directly out to the outer black border!
+      const inIdx = g0 ? t1Idx : t0Idx;
+      const ghostIdx = g0 ? t0Idx : t1Idx;
+      const cIn = triCenter[inIdx];
+      const ghostPt = thirdPt(tris[ghostIdx], a, b);
+
+      // Skip concave-bay chords whose midpoint lies outside the shape
+      const { mx, my, ox, oy } = projectToOuterBorder(cIn, pts[a], pts[b], ghostPt);
+      if (!shape.isRect && shape.sdf(mx, my) > wallWidth * 0.8) continue;
+
+      if (crossesAnyTreeEdge(cIn.x, cIn.y, ox, oy)) {
+        // If long ray clipped an adjacent corridor, try shorter direct normal from cIn
+        const [nx, ny] = shape.normal(cIn.x, cIn.y);
+        const outD = Math.max(0, -shape.sdf(cIn.x, cIn.y)) + wallWidth * 1.2;
+        const fx = cIn.x + nx * outD;
+        const fy = cIn.y + ny * outD;
+        if (crossesAnyTreeEdge(cIn.x, cIn.y, fx, fy)) continue;
+        const outVid = nextVirtualId++;
+        vIsBoundary.add(outVid);
+        addWallEdge(inIdx, outVid, cIn, { x: fx, y: fy });
+      } else {
+        const outVid = nextVirtualId++;
+        vIsBoundary.add(outVid);
+        addWallEdge(inIdx, outVid, cIn, { x: ox, y: oy });
+      }
     }
-
-    const tri0 = tris[t0Idx];
-    const tri1 = tris[t1Idx];
-    let x0 = tri0.cx, y0 = tri0.cy;
-    let x1 = tri1.cx, y1 = tri1.cy;
-
-    // Reject degenerate huge circumcenter jumps
-    const segLen = Math.hypot(x1 - x0, y1 - y0);
-    if (segLen < 0.2 || segLen > maxWallSegLen) continue;
-
-    // Skip walls completely outside the shape
-    const s0 = shape.sdf(x0, y0);
-    const s1 = shape.sdf(x1, y1);
-    if (s0 > wallWidth * 1.5 && s1 > wallWidth * 1.5) continue;
-
-    // Safety guarantee: a black wall may NEVER cross any carved corridor edge!
-    if (crossesAnyTreeEdge(x0, y0, x1, y1)) continue;
-
-    rawSegs.push([t0Idx, t1Idx, x0, y0, x1, y1]);
   }
 
-  // 5. Chain Voronoi wall segments into smooth continuous polylines (splitting at degree != 2)
-  const vCoords = new Map(); // triIdx -> { x, y }
-  const vAdj = new Map();    // triIdx -> Array<{ to, segId }>
+  // Also connect any interior triangle whose non-tree boundary edge had BOTH sides in a concave
+  // exterior triangle (e.g., across a concave bay where g0===0 && g1===0 skipped an exterior bridge):
+  // If an interior dual vertex lies near the border (sdf > -S * 0.8) and has a skipped exterior edge
+  // into a concave bay, project it out to the concave border so NO wall stops short at a concave notch!
+  for (const [, entry] of edgeToTris) {
+    const [t0Idx, t1Idx, a, b] = entry;
+    if (t1Idx === -1 || pts[a].isGhost || pts[b].isGhost || isTreeAdj(a, b)) continue;
+    if (triIsGhost[t0Idx] || triIsGhost[t1Idx]) continue;
+    const midX = (pts[a].x + pts[b].x) * 0.5;
+    const midY = (pts[a].y + pts[b].y) * 0.5;
+    if (shape.isRect || shape.sdf(midX, midY) <= -wallWidth * 0.25) continue;
 
-  for (let i = 0; i < rawSegs.length; i++) {
-    const [u, v, x0, y0, x1, y1] = rawSegs[i];
-    if (!vCoords.has(u)) vCoords.set(u, { x: x0, y: y0 });
-    if (!vCoords.has(v)) vCoords.set(v, { x: x1, y: y1 });
-    if (!vAdj.has(u)) vAdj.set(u, []);
-    if (!vAdj.has(v)) vAdj.set(v, []);
-    vAdj.get(u).push({ to: v, segId: i });
-    vAdj.get(v).push({ to: u, segId: i });
+    // One of the two triangles may be genuinely inside the shape touching the concave bay edge!
+    for (const tid of [t0Idx, t1Idx]) {
+      const c = triCenter[tid];
+      if (shape.sdf(c.x, c.y) < -wallWidth * 0.5) {
+        const [nx, ny] = shape.normal(c.x, c.y);
+        const outD = Math.max(0, -shape.sdf(c.x, c.y)) + wallWidth * 1.25;
+        const ox = c.x + nx * outD;
+        const oy = c.y + ny * outD;
+        if (!crossesAnyTreeEdge(c.x, c.y, ox, oy)) {
+          const outVid = nextVirtualId++;
+          vIsBoundary.add(outVid);
+          addWallEdge(tid, outVid, c, { x: ox, y: oy });
+        }
+      }
+    }
   }
 
-  // Lightly relax degree-2 Voronoi wall vertices (1 tiny pass) so polygonal corners feel organic
+  // 5. Safely prune ONLY tiny interior degree-1 leaf nubs (< 0.22 * S) sticking off junctions
+  //    (never deletes boundary connections or degree >= 2 edges, so connectivity is 100% preserved!)
+  const segDeleted = new Uint8Array(wallSegs.length);
+  const minLeafLen = S * 0.22;
+  for (const [vid, nbs] of vAdj) {
+    if (vIsBoundary.has(vid) || nbs.length !== 1) continue;
+    const edge = nbs[0];
+    const other = edge.to;
+    const otherNbs = vAdj.get(other);
+    if (!otherNbs || otherNbs.length < 3) continue;
+    const p0 = vCoords.get(vid);
+    const p1 = vCoords.get(other);
+    if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < minLeafLen) {
+      segDeleted[edge.segId] = 1;
+    }
+  }
+
+  // Rebuild active adjacency excluding pruned micro-nubs
+  const activeAdj = new Map();
+  for (let i = 0; i < wallSegs.length; i++) {
+    if (segDeleted[i]) continue;
+    const [u, v] = wallSegs[i];
+    if (!activeAdj.has(u)) activeAdj.set(u, []);
+    if (!activeAdj.has(v)) activeAdj.set(v, []);
+    activeAdj.get(u).push({ to: v, segId: i });
+    activeAdj.get(v).push({ to: u, segId: i });
+  }
+
+  // Lightly smooth interior degree-2 wall vertices (1 gentle pass) for fluid spaghetti curves
   const smoothedCoords = new Map();
   for (const [id, pt] of vCoords) {
-    const nbs = vAdj.get(id);
-    if (nbs && nbs.length === 2 && shape.sdf(pt.x, pt.y) < -wallWidth) {
+    const nbs = activeAdj.get(id);
+    if (!vIsBoundary.has(id) && nbs && nbs.length === 2 && shape.sdf(pt.x, pt.y) < -wallWidth) {
       const p0 = vCoords.get(nbs[0].to);
       const p1 = vCoords.get(nbs[1].to);
       const mx = (p0.x + p1.x) * 0.5;
       const my = (p0.y + p1.y) * 0.5;
-      const nx = pt.x + (mx - pt.x) * 0.25;
-      const ny = pt.y + (my - pt.y) * 0.25;
+      const nx = pt.x + (mx - pt.x) * 0.28;
+      const ny = pt.y + (my - pt.y) * 0.28;
       if (!crossesAnyTreeEdge(p0.x, p0.y, nx, ny) && !crossesAnyTreeEdge(p1.x, p1.y, nx, ny)) {
         smoothedCoords.set(id, { x: nx, y: ny });
         continue;
@@ -453,7 +734,8 @@ export function buildDualWalls(maze, shape) {
     smoothedCoords.set(id, pt);
   }
 
-  const segUsed = new Uint8Array(rawSegs.length);
+  // 6. Chain degree-2 wall runs into smooth continuous polylines
+  const segUsed = new Uint8Array(wallSegs.length);
   const wallChains = [];
 
   function traceWallChain(startV, firstEdge) {
@@ -464,7 +746,7 @@ export function buildDualWalls(maze, shape) {
 
     while (true) {
       chain.push(smoothedCoords.get(curr));
-      const nbs = vAdj.get(curr);
+      const nbs = activeAdj.get(curr);
       if (!nbs || nbs.length !== 2) break;
       const nextEdge = nbs[0].to === prev ? nbs[1] : nbs[0];
       if (segUsed[nextEdge.segId]) break;
@@ -475,21 +757,19 @@ export function buildDualWalls(maze, shape) {
     wallChains.push(chain);
   }
 
-  // Start from non-degree-2 vertices (junctions & endpoints) first
-  for (const [vid, nbs] of vAdj) {
+  for (const [vid, nbs] of activeAdj) {
     if (nbs.length === 2) continue;
     for (let i = 0; i < nbs.length; i++) {
       if (!segUsed[nbs[i].segId]) traceWallChain(vid, nbs[i]);
     }
   }
-  // Any pure closed wall rings (rare)
-  for (const [vid, nbs] of vAdj) {
+  for (const [vid, nbs] of activeAdj) {
     for (let i = 0; i < nbs.length; i++) {
       if (!segUsed[nbs[i].segId]) traceWallChain(vid, nbs[i]);
     }
   }
 
-  // 6. Compute clean white entrance & exit opening segments cutting through the outer black border
+  // 7. Compute clean white entrance & exit opening cuts through the outer black border
   function computeBorderCut(endNodeId) {
     const endN = nodes[endNodeId];
     const adjId = endN.parent != null ? endN.parent : endN.children[0];

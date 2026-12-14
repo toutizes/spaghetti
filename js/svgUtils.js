@@ -98,10 +98,17 @@ export function computePathLength(nodes, nodeIds) {
 
 /**
  * Build a standalone clean black-and-white SVG string for download.
- * Supports both Primal (fixed white path) and Dual (fixed black walls, variable white path).
+ * Supports Primal (fixed white path), Adaptive (smooth variable-width white path),
+ * and Dual (fixed black walls, variable white path).
  */
 export function buildStandaloneSVG(maze, options = {}) {
-  const { showSolution = false, bgMode = 'silhouette', displayMode = 'primal', dualWalls = null } = options;
+  const {
+    showSolution = false,
+    bgMode = 'silhouette',
+    displayMode = 'primal',
+    dualWalls = null,
+    adaptiveRibbons = null,
+  } = options;
   const {
     width,
     height,
@@ -154,7 +161,7 @@ ${wallPaths}
 `;
   }
 
-  // Primal mode: fixed-width white spaghetti paths on black silhouette/frame
+  // Primal or Adaptive mode: white spaghetti paths on black silhouette/frame
   const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';
   const branchPaths = branches
     .filter(b => b.length >= 2)
@@ -164,6 +171,15 @@ ${wallPaths}
       return `    <path d="${d}" />`;
     })
     .join('\n');
+
+  let ribbonGroup = '';
+  if (displayMode === 'adaptive' && adaptiveRibbons && adaptiveRibbons.ribbons.length > 0) {
+    const ribbonPaths = adaptiveRibbons.ribbons
+      .map(r => `    <path d="${r.d}" />`)
+      .join('\n');
+    const clipAttr = useSilhouette ? ' clip-path="url(#shape-clip)"' : '';
+    ribbonGroup = `\n  <g fill="#ffffff" stroke="none"${clipAttr}>\n${ribbonPaths}\n  </g>`;
+  }
 
   if (useSilhouette) {
     return `<?xml version="1.0" encoding="UTF-8"?>
@@ -177,7 +193,7 @@ ${wallPaths}
   <path d="${shapePath}" fill="#000000" />
   <g fill="none" stroke="#ffffff" stroke-width="${fmt(pathWidth)}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#shape-clip)">
 ${branchPaths}
-  </g>${solutionMarkup}
+  </g>${ribbonGroup}${solutionMarkup}
 </svg>
 `;
   }
@@ -194,7 +210,7 @@ ${branchPaths}
   <rect x="0" y="0" width="${width}" height="${height}" fill="#000000" />
   <g fill="none" stroke="#ffffff" stroke-width="${fmt(pathWidth)}" stroke-linecap="round" stroke-linejoin="round">
 ${branchPaths}
-  </g>${primalSol}
+  </g>${ribbonGroup}${primalSol}
 </svg>
 `;
 }
