@@ -28,7 +28,7 @@
       <section class="card">
         <h2 class="section-title">1. Shape</h2>
         <div class="shape-grid" id="shape-grid">
-          <button class="shape-btn active" data-shape="rectangle">
+          <button class="shape-btn" data-shape="rectangle">
             <svg class="shape-ico" viewBox="0 0 32 32"><rect x="4" y="7" width="24" height="18" rx="1.5" /></svg>
             <span>Rectangle</span>
           </button>
@@ -44,7 +44,7 @@
             <svg class="shape-ico" viewBox="0 0 32 32"><path d="M 15.9 4.0 L 19.1 8.3 L 21.1 10.0 L 19.1 10.9 L 23.4 14.3 L 20.7 15.4 L 25.3 18.8 L 22.2 20.2 L 27.3 23.0 L 24.3 24.3 L 18.3 24.6 L 18.3 28.0 L 13.6 28.0 L 13.7 24.6 L 7.7 24.3 L 4.7 23.1 L 9.9 20.2 L 6.8 18.8 L 11.1 15.7 L 11.2 15.2 L 9.6 14.9 L 8.8 14.2 L 12.7 11.1 L 12.8 10.5 L 10.9 10.0 L 13.7 7.5 Z" /></svg>
             <span>Tree</span>
           </button>
-          <button class="shape-btn" data-shape="profile">
+          <button class="shape-btn active" data-shape="profile">
             <svg class="shape-ico" viewBox="0 0 32 32"><path d="M 16.0 4.0 L 16.9 4.3 L 17.2 5.1 L 17.9 4.4 L 18.7 4.7 L 19.6 5.4 L 19.3 6.0 L 19.6 6.6 L 19.9 5.6 L 20.9 5.5 L 20.7 6.5 L 21.4 6.4 L 23.0 8.0 L 22.3 8.3 L 23.6 8.2 L 22.5 9.4 L 23.4 10.1 L 22.9 10.9 L 23.6 12.1 L 23.2 13.3 L 23.6 13.9 L 23.3 14.5 L 23.0 14.0 L 22.4 14.4 L 22.8 14.9 L 22.7 15.4 L 22.2 15.1 L 21.7 15.8 L 20.8 16.0 L 18.7 19.1 L 16.4 21.0 L 16.8 23.5 L 19.6 26.2 L 16.6 26.2 L 13.3 27.6 L 10.3 27.9 L 11.8 25.4 L 12.2 23.2 L 11.9 22.1 L 9.6 22.1 L 8.5 20.0 L 8.8 19.5 L 8.4 18.7 L 9.5 17.2 L 9.5 14.2 L 11.1 11.7 L 10.3 12.3 L 10.5 11.2 L 10.1 11.2 L 9.5 12.1 L 9.6 11.2 L 10.3 10.5 L 9.2 10.3 L 9.8 10.1 L 9.3 9.5 L 10.7 8.5 L 10.3 8.2 L 11.1 6.7 L 12.4 6.6 L 12.0 6.2 L 12.5 5.3 L 14.1 5.7 L 14.8 5.1 L 14.7 4.7 Z" /></svg>
             <span>Profile</span>
           </button>
@@ -70,13 +70,6 @@
       <!-- 2. ENTRY & EXIT PLACEMENT -->
       <section class="card">
         <h2 class="section-title">2. Entry &amp; Exit</h2>
-        <div class="control">
-          <select id="ctrl-exitMode">
-            <option value="corner">Corner / Pinned</option>
-            <option value="tricky-any" selected>Tricky — Anywhere</option>
-            <option value="tricky-pair">Tricky Pair (Auto IN + OUT)</option>
-          </select>
-        </div>
         <div class="pick-row">
           <button id="btn-pick-in" class="btn small" title="Click outline to place entrance">
             <span class="dot dot-in"></span> Place IN
@@ -84,7 +77,7 @@
           <button id="btn-pick-out" class="btn small" title="Click outline to place exit">
             <span class="dot dot-out"></span> Place OUT
           </button>
-          <button id="btn-reset-pins" class="btn small ghost" title="Reset IN/OUT to defaults">Reset</button>
+          <button id="btn-reset-pins" class="btn small ghost" title="Reset IN/OUT to automatic Tricky Pair">Reset</button>
         </div>
       </section>
 
@@ -93,20 +86,20 @@
         <h2 class="section-title">3. Size</h2>
         <div class="control">
           <select id="ctrl-size">
-            <option value="840x600" selected>840 × 600 — Landscape</option>
+            <option value="840x600">840 × 600 — Landscape</option>
             <option value="720x720">720 × 720 — Square</option>
             <option value="1040x720">1040 × 720 — Large</option>
-            <option value="600x800">600 × 800 — Portrait</option>
+            <option value="600x800" selected>600 × 800 — Portrait</option>
           </select>
         </div>
       </section>
 
-      <!-- 4. RENDER STYLE (Style + Path Width + Black/White Ratio) -->
+      <!-- 4. STYLE (Style + Path Width + Wall Thickness) -->
       <section class="card">
-        <h2 class="section-title">4. Render Style</h2>
+        <h2 class="section-title">4. Style</h2>
         <div class="mode-toggle" id="display-mode-toggle">
-          <button class="mode-btn active" data-mode="adaptive">Adaptive Path</button>
-          <button class="mode-btn" data-mode="dual">Dual Walls</button>
+          <button class="mode-btn active" data-mode="adaptive">Path</button>
+          <button class="mode-btn" data-mode="dual">Walls</button>
         </div>
 
         <div class="control">
@@ -119,7 +112,7 @@
 
         <div class="control">
           <div class="control-head">
-            <label for="ctrl-wallRatio">Black / White Ratio</label>
+            <label for="ctrl-wallRatio">Wall Thickness</label>
             <span class="val-pill" id="val-wallRatio">0.35×</span>
           </div>
           <input id="ctrl-wallRatio" type="range" min="0.15" max="1.20" step="0.01" value="0.35" />
@@ -130,15 +123,11 @@
       <section class="card">
         <h2 class="section-title">5. Display Options</h2>
 
-        <div class="control">
-          <div class="control-head">
-            <label for="ctrl-bgMode">Outside Shape</label>
-          </div>
-          <select id="ctrl-bgMode">
-            <option value="silhouette" selected>White Silhouette (Print-ready)</option>
-            <option value="black">Solid Black Frame</option>
-          </select>
-        </div>
+        <label class="switch-row">
+          <span>Black background</span>
+          <input id="toggle-bg-black" type="checkbox" />
+          <span class="switch-track"></span>
+        </label>
 
         <label class="switch-row">
           <span>Show solution path</span>
@@ -157,20 +146,6 @@
           <input id="toggle-pdf-solution" type="checkbox" checked />
           <span class="switch-track"></span>
         </label>
-      </section>
-
-      <!-- PDF DOWNLOAD (Primary CTA) -->
-      <section class="export-card">
-        <button id="btn-share-pdf" class="btn cta-pdf">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 15.5h12" />
-          </svg>
-          <span>Open Printable PDF</span>
-        </button>
-        <div class="export-subrow">
-          <button id="btn-download" class="btn small">Download SVG ↓</button>
-          <button id="btn-animate" class="btn small">Animate</button>
-        </div>
       </section>
 
       <!-- ADVANCED DRAWER TOGGLE -->
@@ -424,6 +399,7 @@
           <button id="btn-stage-animate" class="tool-btn">▶ Animate</button>
         </div>
         <div class="toolbar-group">
+          <button id="btn-download" class="tool-btn">SVG ↓</button>
           <button id="btn-stage-pdf" class="tool-btn accent-tool">Open PDF ↗</button>
         </div>
       </div>

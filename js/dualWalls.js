@@ -411,9 +411,14 @@ function buildCompactInteriorTree(maze, shape, targetStep) {
 
 /**
  * Compute smooth fixed-width Voronoi-dual black wall polylines for any maze + shape.
+ *
+ * Options:
+ *   - wallSmooth: straightness percentage in [0, 100] (default 45; 0 = raw Voronoi dual,
+ *     45 = smooth organic curves without hex zigzags, 100 = taut curve-shortened walls).
  */
-export function buildDualWalls(maze, shape) {
+export function buildDualWalls(maze, shape, options = {}) {
   const t0 = performance.now();
+  const wallSmooth = options.wallSmooth ?? 45;
   const { width, height, pathWidth, wallRatio, spacing: S, nodes, entranceId, exitId } = maze;
   const wallWidth = Math.max(1.5, pathWidth * wallRatio);
   const margin = pathWidth * 0.5 + wallWidth;
@@ -715,23 +720,461 @@ export function buildDualWalls(maze, shape) {
     activeAdj.get(v).push({ to: u, segId: i });
   }
 
-  // Lightly smooth interior degree-2 wall vertices (1 gentle pass) for fluid spaghetti curves
+  function distPointToSegSq(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay;
+    const wx = px - ax, wy = py - ay;
+    const l2 = vx * vx + vy * vy;
+    if (l2 < 1e-12) return wx * wx + wy * wy;
+    const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / l2));
+    const cx = ax + t * vx - px;
+    const cy = ay + t * vy - py;
+    return cx * cx + cy * cy;
+  }
+
+  // Compact spatial hash of interior tree edges (`pts`, step ~0.65*S) for fast clearance checks
+  // during iterative smoothing (~4-6x fewer edges than raw streamlines/elastic nodes).
+  const compactEdges = [];
+  const compactEdgeHash = new SpatialHash(S * 1.25);
+  for (let a = 0; a < interiorCount; a++) {
+    const nbs = pts[a].nbrs;
+    for (let k = 0; k < nbs.length; k++) {
+      const b = nbs[k];
+      if (b <= a) continue;
+      const eid = compactEdges.length;
+      compactEdges.push([a, b]);
+      compactEdgeHash.insert(eid, (pts[a].x + pts[b].x) * 0.5, (pts[a].y + pts[b].y) * 0.5);
+    }
+  }
+
+  /**
+   * Evaluate corridor safety of wall segment (x0,y0)-(x1,y1):
+   * returns -1 if it crosses any maze corridor edge, otherwise returns its minimum
+   * squared distance to nearby corridor edges.
+   */
+  function segClearanceSq(x0, y0, x1, y1) {
+    const mx = (x0 + x1) * 0.5;
+    const my = (y0 + y1) * 0.5;
+    const half = Math.hypot(x1 - x0, y1 - y0) * 0.5 + S * 1.05;
+    let minD2 = Infinity;
+    let crossed = false;
+    compactEdgeHash.query(mx, my, half, (eid) => {
+      const [a, b] = compactEdges[eid];
+      const pa = pts[a], pb = pts[b];
+      if (isSegCross(x0, y0, x1, y1, pa.x, pa.y, pb.x, pb.y)) {
+        crossed = true;
+        return true;
+      }
+      const d0 = distPointToSegSq(pa.x, pa.y, x0, y0, x1, y1);
+      if (d0 < minD2) minD2 = d0;
+      const d1 = distPointToSegSq(pb.x, pb.y, x0, y0, x1, y1);
+      if (d1 < minD2) minD2 = d1;
+      const d2 = distPointToSegSq(x0, y0, pa.x, pa.y, pb.x, pb.y);
+      if (d2 < minD2) minD2 = d2;
+      const d3 = distPointToSegSq(x1, y1, pa.x, pa.y, pb.x, pb.y);
+      if (d3 < minD2) minD2 = d3;
+      return false;
+    });
+    return crossed ? -1 : minD2;
+  }
+
+  // Homotopy-preserving, deadlock-free Gauss-Seidel curve-shortening flow!
+  // Smooths degree-2 chain vertices and gently relaxes degree-3 wall junctions while
+  // strictly guaranteeing zero corridor crossings and never shrinking corridor clearance
+  // below `minCorridorClear` (yet allowing already-tight vertices to move to safer spots).
   const smoothedCoords = new Map();
   for (const [id, pt] of vCoords) {
-    const nbs = activeAdj.get(id);
-    if (!vIsBoundary.has(id) && nbs && nbs.length === 2 && shape.sdf(pt.x, pt.y) < -wallWidth) {
-      const p0 = vCoords.get(nbs[0].to);
-      const p1 = vCoords.get(nbs[1].to);
-      const mx = (p0.x + p1.x) * 0.5;
-      const my = (p0.y + p1.y) * 0.5;
-      const nx = pt.x + (mx - pt.x) * 0.28;
-      const ny = pt.y + (my - pt.y) * 0.28;
-      if (!crossesAnyTreeEdge(p0.x, p0.y, nx, ny) && !crossesAnyTreeEdge(p1.x, p1.y, nx, ny)) {
-        smoothedCoords.set(id, { x: nx, y: ny });
-        continue;
+    smoothedCoords.set(id, { x: pt.x, y: pt.y });
+  }
+
+  const pct = Math.max(0, Math.min(100, wallSmooth)) / 100;
+  // Non-linear perceptual schedule: gentle ramp at low %, full zigzag removal by ~45%,
+  // progressive taut curve-shortening up to 100%.
+  let smoothPasses = 0;
+  let deg2Weight = 0.48;
+  let deg3Weight = 0.28;
+  if (pct > 0) {
+    if (pct <= 0.15) {
+      smoothPasses = 1;
+      deg2Weight = 0.12 + (pct / 0.15) * 0.24; // 0.12..0.36
+      deg3Weight = deg2Weight * 0.5;
+    } else if (pct <= 0.35) {
+      smoothPasses = 2;
+      deg2Weight = 0.30 + ((pct - 0.15) / 0.20) * 0.18; // 0.30..0.48
+      deg3Weight = 0.22;
+    } else {
+      const t = (pct - 0.35) / 0.65; // 0..1
+      smoothPasses = Math.round(3 + t * t * 14 + t * 3); // 3..20 passes
+      deg2Weight = 0.48 + t * 0.04;
+      deg3Weight = 0.26 + t * 0.10;
+    }
+  }
+
+  function closestPtOnSeg(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay;
+    const wx = px - ax, wy = py - ay;
+    const l2 = vx * vx + vy * vy;
+    if (l2 < 1e-12) return { x: ax, y: ay, d2: wx * wx + wy * wy };
+    const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / l2));
+    const qx = ax + t * vx;
+    const qy = ay + t * vy;
+    const dx = qx - px, dy = qy - py;
+    return { x: qx, y: qy, d2: dx * dx + dy * dy };
+  }
+
+  // Guaranteed minimum visible white passage width between opposing walls (never looks blocked!)
+  const minWhiteGap = Math.max(2.5, pathWidth * 0.54);
+  const minCorridorClear = Math.max(1.5, wallWidth * 0.5 + minWhiteGap * 0.5);
+  const minCorridorClear2 = minCorridorClear * minCorridorClear;
+  const minWallSep = wallWidth + minWhiteGap;
+  const minWallSep2 = minWallSep * minWallSep;
+  const minBorderClear = wallWidth + minWhiteGap * 0.90;
+
+  const smoothIds = [];
+  const adjToBoundarySet = new Set();
+  for (const [id, nbs] of activeAdj) {
+    if (vIsBoundary.has(id)) continue;
+    if (nbs.length === 2 || nbs.length === 3) {
+      smoothIds.push(id);
+      for (let k = 0; k < nbs.length; k++) {
+        if (vIsBoundary.has(nbs[k].to)) {
+          adjToBoundarySet.add(id);
+          break;
+        }
       }
     }
-    smoothedCoords.set(id, pt);
+  }
+
+  for (let pass = 0; pass < smoothPasses; pass++) {
+    const rev = (pass & 1) === 1;
+    let anyMoved = false;
+
+    for (let idx = 0; idx < smoothIds.length; idx++) {
+      const id = smoothIds[rev ? smoothIds.length - 1 - idx : idx];
+      const nbs = activeAdj.get(id);
+      const deg = nbs.length;
+      const cur = smoothedCoords.get(id);
+      const curSdf = shape.sdf(cur.x, cur.y);
+      if (curSdf >= -wallWidth * 0.6) continue;
+
+      let avgX = 0, avgY = 0;
+      for (let k = 0; k < deg; k++) {
+        const nbPt = smoothedCoords.get(nbs[k].to);
+        avgX += nbPt.x;
+        avgY += nbPt.y;
+      }
+      avgX /= deg;
+      avgY /= deg;
+
+      const weight = deg === 2 ? deg2Weight : deg3Weight;
+      const nx = cur.x + (avgX - cur.x) * weight;
+      const ny = cur.y + (avgY - cur.y) * weight;
+
+      const dx = nx - cur.x, dy = ny - cur.y;
+      if (dx * dx + dy * dy < 0.0025) continue;
+      const newSdf = shape.sdf(nx, ny);
+      if (newSdf >= -wallWidth * 0.5) continue;
+      // Never let smoothing pull an interior wall closer than minBorderClear to the outer border
+      if (!adjToBoundarySet.has(id) && -newSdf < minBorderClear && newSdf > curSdf) continue;
+
+      // Verify every incident wall segment remains crossing-free and clearance-safe
+      let ok = true;
+      for (let k = 0; k < deg; k++) {
+        const nbPt = smoothedCoords.get(nbs[k].to);
+        const newD2 = segClearanceSq(nbPt.x, nbPt.y, nx, ny);
+        if (newD2 < 0) {
+          ok = false;
+          break;
+        }
+        if (newD2 < minCorridorClear2) {
+          const oldD2 = segClearanceSq(nbPt.x, nbPt.y, cur.x, cur.y);
+          if (newD2 < oldD2 - 1e-4) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok) {
+        cur.x = nx;
+        cur.y = ny;
+        anyMoved = true;
+      }
+    }
+
+    if (!anyMoved) break;
+  }
+
+  // 5b. Preserve guaranteed minimum white passage width (`minWhiteGap`) everywhere!
+  //     (i)  Symmetrically retract interior dead-end wall tips (degree-1) that poke too close
+  //          to opposite walls, corridors, or the outer border (topology-preserving!).
+  //     (ii) Gently repel any remaining pinched interior degree-2/3 vertices away from
+  //          too-close walls, corridors, or borders while guaranteeing zero corridor crossings.
+  function isVertWithin2Hops(vid, u, v) {
+    if (vid === u || vid === v) return true;
+    const n1 = activeAdj.get(vid);
+    if (!n1) return false;
+    for (let i = 0; i < n1.length; i++) {
+      const w = n1[i].to;
+      if (w === u || w === v) return true;
+      const n2 = activeAdj.get(w);
+      if (!n2) continue;
+      for (let j = 0; j < n2.length; j++) {
+        const z = n2[j].to;
+        if (z === u || z === v) return true;
+      }
+    }
+    return false;
+  }
+
+  function buildWallSegHash() {
+    const hash = new SpatialHash(Math.max(S * 1.4, minWallSep * 1.2));
+    for (let i = 0; i < wallSegs.length; i++) {
+      if (segDeleted[i]) continue;
+      const [u, v] = wallSegs[i];
+      const pu = smoothedCoords.get(u);
+      const pv = smoothedCoords.get(v);
+      hash.insert(i, (pu.x + pv.x) * 0.5, (pu.y + pv.y) * 0.5);
+    }
+    return hash;
+  }
+
+  function removeActiveEdge(segId) {
+    if (segDeleted[segId]) return;
+    segDeleted[segId] = 1;
+    const [u, v] = wallSegs[segId];
+    const nu = activeAdj.get(u);
+    if (nu) {
+      const idx = nu.findIndex((e) => e.segId === segId);
+      if (idx !== -1) nu.splice(idx, 1);
+    }
+    const nv = activeAdj.get(v);
+    if (nv) {
+      const idx = nv.findIndex((e) => e.segId === segId);
+      if (idx !== -1) nv.splice(idx, 1);
+    }
+  }
+
+  function nearestNonLocalWall(vid, px, py, wallHash, searchR) {
+    let bestD2 = Infinity;
+    let bestQx = px, bestQy = py;
+    let otherHasDeg1 = false;
+    wallHash.query(px, py, searchR, (sid) => {
+      if (segDeleted[sid]) return false;
+      const [u, v] = wallSegs[sid];
+      if (isVertWithin2Hops(vid, u, v)) return false;
+      const pu = smoothedCoords.get(u);
+      const pv = smoothedCoords.get(v);
+      const res = closestPtOnSeg(px, py, pu.x, pu.y, pv.x, pv.y);
+      if (res.d2 < bestD2) {
+        if (shape.sdf(res.x, res.y) <= wallWidth * 0.4) {
+          bestD2 = res.d2;
+          bestQx = res.x;
+          bestQy = res.y;
+          const du = activeAdj.get(u)?.length || 0;
+          const dv = activeAdj.get(v)?.length || 0;
+          otherHasDeg1 = (!vIsBoundary.has(u) && du === 1) || (!vIsBoundary.has(v) && dv === 1);
+        }
+      }
+      return false;
+    });
+    return { d2: bestD2, qx: bestQx, qy: bestQy, otherHasDeg1 };
+  }
+
+  function nearestCorridorPt(px, py, searchR) {
+    let bestD2 = Infinity;
+    let bestQx = px, bestQy = py;
+    compactEdgeHash.query(px, py, searchR, (eid) => {
+      const [a, b] = compactEdges[eid];
+      const pa = pts[a], pb = pts[b];
+      const res = closestPtOnSeg(px, py, pa.x, pa.y, pb.x, pb.y);
+      if (res.d2 < bestD2) {
+        bestD2 = res.d2;
+        bestQx = res.x;
+        bestQy = res.y;
+      }
+      return false;
+    });
+    return { d2: bestD2, qx: bestQx, qy: bestQy };
+  }
+
+  const wallQueryR = minWallSep + S * 1.15;
+  const corrQueryR = minCorridorClear + S * 1.15;
+
+  // (i) Symmetric dead-end tip retraction (up to 10 quick passes)
+  for (let iter = 0; iter < 10; iter++) {
+    const wallHash = buildWallSegHash();
+    const moves = [];
+    const toDelete = [];
+
+    for (const [tid, nbs] of activeAdj) {
+      if (vIsBoundary.has(tid) || nbs.length !== 1) continue;
+      const edge = nbs[0];
+      if (segDeleted[edge.segId]) continue;
+      const pid = edge.to;
+      const pt = smoothedCoords.get(tid);
+      const pp = smoothedCoords.get(pid);
+      const segLen = Math.hypot(pt.x - pp.x, pt.y - pp.y);
+
+      let deficit = 0;
+      let mutualTip = false;
+
+      // 1) Check non-local wall-to-wall gap
+      const nw = nearestNonLocalWall(tid, pt.x, pt.y, wallHash, wallQueryR);
+      if (nw.d2 < minWallSep2) {
+        const d = Math.sqrt(nw.d2);
+        const def = minWallSep - d;
+        if (def > deficit) {
+          deficit = def;
+          mutualTip = nw.otherHasDeg1;
+        }
+      }
+
+      // 2) Check corridor centerline clearance
+      const nc = nearestCorridorPt(pt.x, pt.y, corrQueryR);
+      if (nc.d2 < minCorridorClear2) {
+        const def = minCorridorClear - Math.sqrt(nc.d2);
+        if (def > deficit) {
+          deficit = def;
+          mutualTip = false;
+        }
+      }
+
+      // 3) Check outer border clearance (unless parent IS the outer border ray)
+      if (!vIsBoundary.has(pid)) {
+        const s = -shape.sdf(pt.x, pt.y);
+        if (s < minBorderClear) {
+          const def = minBorderClear - s;
+          if (def > deficit) {
+            deficit = def;
+            mutualTip = false;
+          }
+        }
+      }
+
+      if (deficit <= 0.08) continue;
+
+      const factor = mutualTip && iter < 6 ? 0.56 : 0.85;
+      const pull = Math.max(0.35, deficit * factor);
+      const minKeepLen = Math.max(wallWidth * 0.55, 1.5);
+
+      if (segLen - pull >= minKeepLen) {
+        const frac = pull / segLen;
+        moves.push([tid, pt.x + (pp.x - pt.x) * frac, pt.y + (pp.y - pt.y) * frac]);
+      } else {
+        const pDeg = activeAdj.get(pid)?.length || 0;
+        if (pDeg >= 2) {
+          toDelete.push(edge.segId);
+        } else if (segLen > minKeepLen) {
+          const frac = (segLen - minKeepLen) / segLen;
+          moves.push([tid, pt.x + (pp.x - pt.x) * frac, pt.y + (pp.y - pt.y) * frac]);
+        }
+      }
+    }
+
+    if (moves.length === 0 && toDelete.length === 0) break;
+
+    for (let i = 0; i < moves.length; i++) {
+      const [tid, nx, ny] = moves[i];
+      const pt = smoothedCoords.get(tid);
+      pt.x = nx;
+      pt.y = ny;
+    }
+    for (let i = 0; i < toDelete.length; i++) {
+      // Re-verify parent still has deg >= 2 so we never delete an isolated final segment
+      const sid = toDelete[i];
+      if (segDeleted[sid]) continue;
+      const [u, v] = wallSegs[sid];
+      const du = activeAdj.get(u)?.length || 0;
+      const dv = activeAdj.get(v)?.length || 0;
+      if ((du === 1 && dv >= 2) || (dv === 1 && du >= 2)) {
+        removeActiveEdge(sid);
+      }
+    }
+  }
+
+  // (ii) Gentle clearance repulsion for any remaining pinched degree-2/3 interior vertices
+  for (let pass = 0; pass < 4; pass++) {
+    const wallHash = buildWallSegHash();
+    let anyRepelled = false;
+
+    for (let idx = 0; idx < smoothIds.length; idx++) {
+      const id = smoothIds[idx];
+      const nbs = activeAdj.get(id);
+      if (!nbs || nbs.length < 2 || nbs.length > 3) continue;
+      const cur = smoothedCoords.get(id);
+      if (shape.sdf(cur.x, cur.y) >= -wallWidth * 0.6) continue;
+
+      let adjToBoundary = false;
+      for (let k = 0; k < nbs.length; k++) {
+        if (vIsBoundary.has(nbs[k].to)) { adjToBoundary = true; break; }
+      }
+
+      let pushX = 0, pushY = 0;
+      let maxDeficit = 0;
+      let oldWallD2 = Infinity;
+
+      const nw = nearestNonLocalWall(id, cur.x, cur.y, wallHash, wallQueryR);
+      oldWallD2 = nw.d2;
+      if (nw.d2 < minWallSep2 && nw.d2 > 1e-8) {
+        const d = Math.sqrt(nw.d2);
+        const def = minWallSep - d;
+        pushX += ((cur.x - nw.qx) / d) * def * 0.55;
+        pushY += ((cur.y - nw.qy) / d) * def * 0.55;
+        if (def > maxDeficit) maxDeficit = def;
+      }
+
+      const nc = nearestCorridorPt(cur.x, cur.y, corrQueryR);
+      if (nc.d2 < minCorridorClear2 && nc.d2 > 1e-8) {
+        const d = Math.sqrt(nc.d2);
+        const def = minCorridorClear - d;
+        pushX += ((cur.x - nc.qx) / d) * def * 0.65;
+        pushY += ((cur.y - nc.qy) / d) * def * 0.65;
+        if (def > maxDeficit) maxDeficit = def;
+      }
+
+      if (!adjToBoundary) {
+        const s = -shape.sdf(cur.x, cur.y);
+        if (s < minBorderClear) {
+          const def = minBorderClear - s;
+          const [nxB, nyB] = shape.normal(cur.x, cur.y);
+          pushX -= nxB * def * 0.65;
+          pushY -= nyB * def * 0.65;
+          if (def > maxDeficit) maxDeficit = def;
+        }
+      }
+
+      if (maxDeficit <= 0.1) continue;
+      const plen = Math.hypot(pushX, pushY);
+      if (plen < 0.05) continue;
+      const maxStep = Math.min(plen, S * 0.28);
+      const nx = cur.x + (pushX / plen) * maxStep;
+      const ny = cur.y + (pushY / plen) * maxStep;
+      const newSdf = shape.sdf(nx, ny);
+      if (newSdf >= -wallWidth * 0.5) continue;
+      if (!adjToBoundary && -newSdf < minBorderClear && newSdf > shape.sdf(cur.x, cur.y)) continue;
+
+      // Ensure move doesn't worsen non-local wall proximity
+      const newWall = nearestNonLocalWall(id, nx, ny, wallHash, wallQueryR);
+      if (newWall.d2 < minWallSep2 && newWall.d2 < oldWallD2 - 1e-3) continue;
+
+      // Ensure zero corridor crossings and non-worsening corridor clearance
+      let ok = true;
+      for (let k = 0; k < nbs.length; k++) {
+        const nbPt = smoothedCoords.get(nbs[k].to);
+        const newD2 = segClearanceSq(nbPt.x, nbPt.y, nx, ny);
+        if (newD2 < 0) { ok = false; break; }
+        if (newD2 < minCorridorClear2) {
+          const oldD2 = segClearanceSq(nbPt.x, nbPt.y, cur.x, cur.y);
+          if (newD2 < oldD2 - 1e-4) { ok = false; break; }
+        }
+      }
+      if (ok) {
+        cur.x = nx;
+        cur.y = ny;
+        anyRepelled = true;
+      }
+    }
+
+    if (!anyRepelled) break;
   }
 
   // 6. Chain degree-2 wall runs into smooth continuous polylines
@@ -769,21 +1212,66 @@ export function buildDualWalls(maze, shape) {
     }
   }
 
-  // 7. Compute clean white entrance & exit opening cuts through the outer black border
+  // 7. Compute clean white entrance & exit opening cuts that strictly straddle sdf = 0
+  //    (walking inward from multi-step doorway stubs like #1 Streamlines so the cut always
+  //     pierces cleanly through the full thickness of the outer black border!)
   function computeBorderCut(endNodeId) {
     const endN = nodes[endNodeId];
-    const adjId = endN.parent != null ? endN.parent : endN.children[0];
-    const inN = nodes[adjId] || endN;
-    const dx = endN.x - inN.x;
-    const dy = endN.y - inN.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
+    // Walk inward from endNodeId until we reach an interior node cleanly inside the border
+    let cur = endNodeId;
+    let inN = endN;
+    const seen = new Set([cur]);
+    for (let hop = 0; hop < 12; hop++) {
+      const nd = nodes[cur];
+      const nextId = (nd.parent != null && !seen.has(nd.parent))
+        ? nd.parent
+        : nd.children.find((c) => !seen.has(c));
+      if (nextId == null) break;
+      seen.add(nextId);
+      cur = nextId;
+      inN = nodes[cur];
+      if (shape.sdf(inN.x, inN.y) <= -Math.max(wallWidth * 1.5, margin * 0.7)) break;
+    }
+
+    let dx = endN.x - inN.x;
+    let dy = endN.y - inN.y;
+    const len = Math.hypot(dx, dy);
+    let ux, uy;
+    if (len > 1e-4) {
+      ux = dx / len;
+      uy = dy / len;
+    } else {
+      [ux, uy] = shape.normal(inN.x, inN.y);
+    }
+
+    // Locate the exact outer border crossing point (sdf == 0) along the doorway ray from inN
+    let bx = endN.x;
+    let by = endN.y;
+    const step = 0.75;
+    const maxMarch = Math.max(len + S * 2, margin * 3);
+    let prevX = inN.x, prevY = inN.y;
+    let prevSdf = shape.sdf(prevX, prevY);
+    for (let d = step; d <= maxMarch; d += step) {
+      const px = inN.x + ux * d;
+      const py = inN.y + uy * d;
+      const sVal = shape.sdf(px, py);
+      if (prevSdf <= 0 && sVal >= 0) {
+        const frac = (0 - prevSdf) / Math.max(1e-6, sVal - prevSdf);
+        bx = prevX + (px - prevX) * frac;
+        by = prevY + (py - prevY) * frac;
+        break;
+      }
+      prevX = px; prevY = py; prevSdf = sVal;
+    }
+
+    // Straddle the exact border crossing point from inside (-1.7*wallWidth) to outside (+1.7*wallWidth)
+    const reachIn = Math.min(Math.hypot(bx - inN.x, by - inN.y), wallWidth * 1.7 + 1.5);
+    const reachOut = wallWidth * 1.7 + 1.5;
     return {
-      x0: inN.x,
-      y0: inN.y,
-      x1: endN.x + ux * (wallWidth * 1.5),
-      y1: endN.y + uy * (wallWidth * 1.5),
+      x0: bx - ux * reachIn,
+      y0: by - uy * reachIn,
+      x1: bx + ux * reachOut,
+      y1: by + uy * reachOut,
     };
   }
 

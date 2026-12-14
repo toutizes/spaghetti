@@ -97,6 +97,153 @@ export function computePathLength(nodes, nodeIds) {
 }
 
 /**
+ * Compute collision-free positions for the IN and OUT badges so neither badge ever
+ * overlaps the maze silhouette (even in deep concave notches like pine-tree branches)
+ * nor overlaps the other badge (even when Tricky Pair places IN and OUT close together).
+ *
+ * Returns { inLabel, outLabel }, each:
+ *   { x, y, anchorX, anchorY, dist, needsLeader } in SVG coordinates.
+ */
+export function computeSmartLabelPositions(maze, shape) {
+  const { width, height, nodes, entranceId, exitId } = maze;
+  const hw = 22; // half-width of badge in SVG px
+  const hh = 12; // half-height of badge in SVG px
+  const padSdf = 5; // minimum clearance outside silhouette
+
+  function getDoorwayInfo(endNodeId) {
+    const endN = nodes[endNodeId];
+    if (!endN) return null;
+    let cur = endNodeId;
+    let inN = endN;
+    const seen = new Set([cur]);
+    for (let hop = 0; hop < 10; hop++) {
+      const nd = nodes[cur];
+      const nextId = (nd.parent != null && !seen.has(nd.parent))
+        ? nd.parent
+        : nd.children.find((c) => !seen.has(c));
+      if (nextId == null) break;
+      seen.add(nextId);
+      cur = nextId;
+      inN = nodes[cur];
+      if (shape.sdf(inN.x, inN.y) <= -5) break;
+    }
+
+    const dx = endN.x - inN.x;
+    const dy = endN.y - inN.y;
+    const dlen = Math.hypot(dx, dy) || 1;
+    const [snx, sny] = shape.normal(endN.x, endN.y);
+    let ux = dx / dlen + snx * 0.45;
+    let uy = dy / dlen + sny * 0.45;
+    const ulen = Math.hypot(ux, uy) || 1;
+    ux /= ulen;
+    uy /= ulen;
+
+    // Anchor right on the outer edge of the opening (sdf ~ 1)
+    let ax = endN.x;
+    let ay = endN.y;
+    if (shape.sdf(ax, ay) < 0) {
+      ax += ux * (-shape.sdf(ax, ay) + 1);
+      ay += uy * (-shape.sdf(ax, ay) + 1);
+    }
+
+    return { ax, ay, ux, uy, baseAngle: Math.atan2(uy, ux) };
+  }
+
+  function isClearOfOther(cx, cy, other) {
+    if (!other) return true;
+    return Math.abs(cx - other.x) >= hw * 2 + 8 || Math.abs(cy - other.y) >= hh * 2 + 6;
+  }
+
+  function minBoxSdf(cx, cy) {
+    // Check center, 4 corners, and 4 edge midpoints of the badge rectangle
+    const pts = [
+      [cx, cy],
+      [cx - hw, cy - hh], [cx + hw, cy - hh],
+      [cx - hw, cy + hh], [cx + hw, cy + hh],
+      [cx, cy - hh], [cx, cy + hh],
+      [cx - hw, cy], [cx + hw, cy],
+    ];
+    let minD = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = shape.sdf(pts[i][0], pts[i][1]);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  }
+
+  function placeOne(info, other) {
+    if (!info) return null;
+    const { ax, ay, baseAngle } = info;
+    const dists = [26, 36, 48, 62, 78, 96, 118, 142];
+    const angleSteps = [0, 0.25, -0.25, 0.52, -0.52, 0.85, -0.85, 1.22, -1.22, 1.6, -1.6, 2.1, -2.1];
+
+    // Allow badges slightly outside a rectangle border (since SVG markers float around frame),
+    // while keeping non-rect badges comfortably inside the canvas area
+    const boundPad = shape.isRect ? 46 : -6;
+    const minX = -boundPad + hw * 0.5;
+    const maxX = width + boundPad - hw * 0.5;
+    const minY = -boundPad + hh * 0.5;
+    const maxY = height + boundPad - hh * 0.5;
+
+    let best = null;
+    let bestScore = Infinity;
+
+    for (let di = 0; di < dists.length; di++) {
+      const dist = dists[di];
+      for (let ai = 0; ai < angleSteps.length; ai++) {
+        const aOff = angleSteps[ai];
+        const ang = baseAngle + aOff;
+        const cx = ax + Math.cos(ang) * dist;
+        const cy = ay + Math.sin(ang) * dist;
+
+        if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue;
+        if (!isClearOfOther(cx, cy, other)) continue;
+
+        const clearSdf = minBoxSdf(cx, cy);
+        if (clearSdf < padSdf) continue;
+
+        // Prefer close distance, aligned with outward normal, and generous clearance
+        const score = dist + Math.abs(aOff) * 26 - Math.min(clearSdf, 24) * 0.4;
+        if (score < bestScore) {
+          bestScore = score;
+          best = {
+            x: cx,
+            y: cy,
+            anchorX: ax,
+            anchorY: ay,
+            dist,
+            needsLeader: dist > 42 || Math.abs(aOff) > 0.65,
+          };
+        }
+      }
+      // Once we find a clean spot at a close distance ring, stop searching far rings
+      if (best && dist >= 36) break;
+    }
+
+    if (best) return best;
+
+    // Fallback: relax clearance slightly if a tiny hole or cramped corner couldn't fit padSdf
+    const fx = ax + info.ux * 34;
+    const fy = ay + info.uy * 34;
+    return {
+      x: fx,
+      y: fy,
+      anchorX: ax,
+      anchorY: ay,
+      dist: 34,
+      needsLeader: false,
+    };
+  }
+
+  const inInfo = getDoorwayInfo(entranceId);
+  const outInfo = getDoorwayInfo(exitId);
+  const inLabel = placeOne(inInfo, null);
+  const outLabel = placeOne(outInfo, inLabel);
+
+  return { inLabel, outLabel };
+}
+
+/**
  * Build a standalone clean black-and-white SVG string for download.
  * Supports Primal (fixed white path), Adaptive (smooth variable-width white path),
  * and Dual (fixed black walls, variable white path).
@@ -140,6 +287,9 @@ export function buildStandaloneSVG(maze, options = {}) {
       .join('\n');
     const outerBg = bgMode === 'black' ? '#000000' : '#ffffff';
 
+    const doorClip = bgMode === 'black' ? ' clip-path="url(#shape-clip)"' : '';
+    const doorW = Math.max(pathWidth * 1.05, (maze.spacing || pathWidth) * 0.78);
+
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
   <defs>
@@ -153,7 +303,7 @@ export function buildStandaloneSVG(maze, options = {}) {
 ${wallPaths}
   </g>
   <path d="${shapePath}" fill="none" stroke="#000000" stroke-width="${fmt(wallWidth * 2)}" stroke-linejoin="round" clip-path="url(#shape-clip)" />
-  <g fill="none" stroke="#ffffff" stroke-width="${fmt(pathWidth)}" stroke-linecap="butt" clip-path="url(#shape-clip)">
+  <g fill="none" stroke="#ffffff" stroke-width="${fmt(doorW)}" stroke-linecap="butt"${doorClip}>
     <line x1="${fmt(entryOpening.x0)}" y1="${fmt(entryOpening.y0)}" x2="${fmt(entryOpening.x1)}" y2="${fmt(entryOpening.y1)}" />
     <line x1="${fmt(exitOpening.x0)}" y1="${fmt(exitOpening.y0)}" x2="${fmt(exitOpening.x1)}" y2="${fmt(exitOpening.y1)}" />
   </g>${solutionMarkup}

@@ -10,7 +10,7 @@
  * and an optional Page 2 solution sheet.
  */
 
-import { pointsToSmoothSVGPath } from './svgUtils.js';
+import { pointsToSmoothSVGPath, computeSmartLabelPositions } from './svgUtils.js';
 
 function n(v) {
   return (Math.round(v * 1000) / 1000).toString();
@@ -287,12 +287,20 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
     // Matching fixed-width black outer border (inner half of 2 * wallWidth)
     lines.push(`0 G ${n(wallWidth * 2)} w 1 j\n${shapePdfOps}\nS`);
 
-    // Crisp white doorway cuts at IN & OUT
-    lines.push(`1 G ${n(pathWidth)} w 0 J`);
-    lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
-    lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
-
-    lines.push('Q');
+    const doorW = Math.max(pathWidth * 1.05, (maze.spacing || pathWidth) * 0.78);
+    if (bgMode === 'black') {
+      // Keep doorway cuts clipped inside solid black frame
+      lines.push(`1 G ${n(doorW)} w 0 J`);
+      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
+      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
+      lines.push('Q');
+    } else {
+      // Exit clip first on white background so zero hairline remains across the outer rim
+      lines.push('Q');
+      lines.push(`1 G ${n(doorW)} w 0 J`);
+      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
+      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
+    }
   } else {
     // Primal (Fixed Path) or Adaptive Path mode
     const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';
@@ -340,45 +348,33 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
   // Exit SVG coordinate space back to upright PDF page coordinates
   lines.push('Q');
 
-  // Upright colored IN (green) / OUT (red) badges positioned cleanly outside the openings
+  // Upright colored IN (green) / OUT (red) badges positioned cleanly clear of silhouette & each other
   if (showMarkers && shape) {
-    const drawBadge = (endNodeId, label, fillRGB, strokeRGB) => {
-      const endN = nodes[endNodeId];
-      if (!endN) return;
-      const adjId = endN.parent != null ? endN.parent : endN.children[0];
-      const inN = nodes[adjId] || endN;
+    const { inLabel, outLabel } = computeSmartLabelPositions(maze, shape);
 
-      const dx = endN.x - inN.x;
-      const dy = endN.y - inN.y;
-      const dlen = Math.hypot(dx, dy) || 1;
-      const [snx, sny] = shape.normal(endN.x, endN.y);
-      let ux = dx / dlen + snx * 0.5;
-      let uy = dy / dlen + sny * 0.5;
-      const ulen = Math.hypot(ux, uy) || 1;
-      ux /= ulen;
-      uy /= ulen;
-
-      let pushPt = 24;
-      if (shape.hasHoles && !shape.isOuterBoundary(inN.x, inN.y)) {
-        pushPt = 15;
-      }
-
-      const bx = offX + endN.x * scale + ux * pushPt;
-      const by = pageH - (offY + endN.y * scale + uy * pushPt);
+    const drawBadge = (info, label, fillRGB, strokeRGB) => {
+      if (!info) return;
+      const bx = offX + info.x * scale;
+      const by = pageH - (offY + info.y * scale);
+      const ax = offX + info.anchorX * scale;
+      const ay = pageH - (offY + info.anchorY * scale);
       const bw = label.length * 5.8 + 10;
       const bh = 13.5;
       const rx = Math.max(6, Math.min(pageW - bw - 6, bx - bw * 0.5));
       const ry = Math.max(26, Math.min(pageH - bh - 34, by - bh * 0.5));
 
       lines.push('q');
+      if (info.needsLeader) {
+        lines.push(`${strokeRGB} RG 1.1 w [ 2.5 2 ] 0 d ${n(rx + bw * 0.5)} ${n(ry + bh * 0.5)} m ${n(ax)} ${n(ay)} l S [] 0 d`);
+      }
       lines.push(`${fillRGB} rg ${strokeRGB} RG 0.7 w ${n(rx)} ${n(ry)} ${n(bw)} ${n(bh)} re B`);
       lines.push('1 g');
       lines.push(`BT /F2 7.8 Tf ${n(rx + 5)} ${n(ry + 3.8)} Td (${label}) Tj ET`);
       lines.push('Q');
     };
 
-    drawBadge(maze.entranceId, 'IN', '0.09 0.64 0.29', '0.08 0.50 0.24');
-    drawBadge(maze.exitId, 'OUT', '0.86 0.15 0.15', '0.72 0.11 0.11');
+    drawBadge(inLabel, 'IN', '0.09 0.64 0.29', '0.08 0.50 0.24');
+    drawBadge(outLabel, 'OUT', '0.86 0.15 0.15', '0.72 0.11 0.11');
   }
 
   return lines.join('\n');
@@ -504,7 +500,7 @@ export async function buildMazePDF(maze, shape, options = {}) {
   const shapeLabel = (maze.shapeId || 'rectangle').replace(/^./, (c) => c.toUpperCase());
   const title = `Spaghetti Maze (${shapeLabel})`;
   const forks = maze.stats?.decisionForks != null ? ` - ${maze.stats.decisionForks} tricky forks` : '';
-  const subtitle = `Seed #${seed} - ${algoLabel}${forks} - ${maze.stats?.solutionLength || 0} px solution`;
+  const subtitle = `Seed #${seed} - ${algoLabel}${forks}`;
 
   const pageOpts = {
     ...options,
