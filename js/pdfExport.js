@@ -316,11 +316,28 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
     // White navigable shape interior (even-odd fill keeps holes filled with outer background!)
     lines.push(`1 g\n${shapePdfOps}\nf*`);
 
-    // Clip internal walls, outer border, and doorways cleanly to the shape outline (even-odd)
+    // 1. Matching fixed-width black outer border (inner half of 2 * wallWidth, clipped to shape)
     lines.push('q');
     lines.push(`${shapePdfOps}\nW* n`);
+    lines.push(`0 G ${n(wallWidth * 2)} w 1 j\n${shapePdfOps}\nS`);
 
-    // Fixed-width internal black walls
+    // 2. White doorway cuts slicing ONLY the outer border (before interior walls!)
+    const doorW = pathWidth * 0.98;
+    if (bgMode === 'black') {
+      lines.push(`1 G ${n(doorW)} w 0 J`);
+      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
+      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
+      lines.push('Q');
+    } else {
+      lines.push('Q');
+      lines.push(`1 G ${n(doorW)} w 0 J`);
+      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
+      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
+    }
+
+    // 3. Fixed-width internal black walls drawn ON TOP of doorway cuts (clipped to shape)
+    lines.push('q');
+    lines.push(`${shapePdfOps}\nW* n`);
     lines.push(`0 G ${n(wallWidth)} w 1 J 1 j`);
     for (let i = 0; i < wallChains.length; i++) {
       const ch = wallChains[i];
@@ -328,24 +345,7 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
       const d = pointsToSmoothSVGPath(ch, 1, 0.14);
       lines.push(`${svgPathToPdfOps(d)}\nS`);
     }
-
-    // Matching fixed-width black outer border (inner half of 2 * wallWidth)
-    lines.push(`0 G ${n(wallWidth * 2)} w 1 j\n${shapePdfOps}\nS`);
-
-    const doorW = Math.max(pathWidth * 1.05, (maze.spacing || pathWidth) * 0.78);
-    if (bgMode === 'black') {
-      // Keep doorway cuts clipped inside solid black frame
-      lines.push(`1 G ${n(doorW)} w 0 J`);
-      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
-      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
-      lines.push('Q');
-    } else {
-      // Exit clip first on white background so zero hairline remains across the outer rim
-      lines.push('Q');
-      lines.push(`1 G ${n(doorW)} w 0 J`);
-      lines.push(`${n(entryOpening.x0)} ${n(entryOpening.y0)} m ${n(entryOpening.x1)} ${n(entryOpening.y1)} l S`);
-      lines.push(`${n(exitOpening.x0)} ${n(exitOpening.y0)} m ${n(exitOpening.x1)} ${n(exitOpening.y1)} l S`);
-    }
+    lines.push('Q');
   } else {
     // Primal (Fixed Path) or Adaptive Path mode
     const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';

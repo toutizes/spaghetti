@@ -290,7 +290,7 @@ export function buildStandaloneSVG(maze, options = {}) {
     const outerBg = bgMode === 'black' ? '#000000' : '#ffffff';
 
     const doorClip = bgMode === 'black' ? ' clip-path="url(#shape-clip)"' : '';
-    const doorW = Math.max(pathWidth * 1.05, (maze.spacing || pathWidth) * 0.78);
+    const doorW = pathWidth * 0.98;
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
@@ -301,13 +301,13 @@ export function buildStandaloneSVG(maze, options = {}) {
   </defs>
   <rect x="0" y="0" width="${width}" height="${height}" fill="${outerBg}" />
   <path d="${shapePath}" fill="#ffffff" fill-rule="evenodd" />
-  <g fill="none" stroke="#000000" stroke-width="${fmt(wallWidth)}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#shape-clip)">
-${wallPaths}
-  </g>
   <path d="${shapePath}" fill="none" stroke="#000000" stroke-width="${fmt(wallWidth * 2)}" stroke-linejoin="round" clip-path="url(#shape-clip)" />
   <g fill="none" stroke="#ffffff" stroke-width="${fmt(doorW)}" stroke-linecap="butt"${doorClip}>
     <line x1="${fmt(entryOpening.x0)}" y1="${fmt(entryOpening.y0)}" x2="${fmt(entryOpening.x1)}" y2="${fmt(entryOpening.y1)}" />
     <line x1="${fmt(exitOpening.x0)}" y1="${fmt(exitOpening.y0)}" x2="${fmt(exitOpening.x1)}" y2="${fmt(exitOpening.y1)}" />
+  </g>
+  <g fill="none" stroke="#000000" stroke-width="${fmt(wallWidth)}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#shape-clip)">
+${wallPaths}
   </g>${solutionMarkup}
 </svg>
 `;

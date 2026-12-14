@@ -1264,14 +1264,25 @@ export function buildDualWalls(maze, shape, options = {}) {
       prevX = px; prevY = py; prevSdf = sVal;
     }
 
-    // Straddle the exact border crossing point from inside (-1.7*wallWidth) to outside (+1.7*wallWidth)
-    const reachIn = Math.min(Math.hypot(bx - inN.x, by - inN.y), wallWidth * 1.7 + 1.5);
-    const reachOut = wallWidth * 1.7 + 1.5;
+    // Align the cut perpendicular to the outer border at (bx, by) so the doorway slices cleanly
+    const [bnx, bny] = shape.normal(bx, by);
+    let cutUx = ux;
+    let cutUy = uy;
+    if (bnx * ux + bny * uy > 0.25) {
+      cutUx = bnx;
+      cutUy = bny;
+    }
+
+    // Straddle the exact border crossing point: outer border extends inward by `wallWidth`
+    // (inner half of 2*wallWidth stroke), so `1.12*wallWidth + 1.5` pierces it cleanly without
+    // reaching deep into the maze interior.
+    const reachIn = Math.min(Math.hypot(bx - inN.x, by - inN.y), wallWidth * 1.12 + 1.5);
+    const reachOut = wallWidth * 0.9 + 2.0;
     return {
-      x0: bx - ux * reachIn,
-      y0: by - uy * reachIn,
-      x1: bx + ux * reachOut,
-      y1: by + uy * reachOut,
+      x0: bx - cutUx * reachIn,
+      y0: by - cutUy * reachIn,
+      x1: bx + cutUx * reachOut,
+      y1: by + cutUy * reachOut,
     };
   }
 

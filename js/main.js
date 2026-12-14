@@ -526,17 +526,6 @@ function renderMaze(maze, { animate = false } = {}) {
       'fill-rule': 'evenodd',
     }));
 
-    // Internal fixed-width black walls group (clipped cleanly to shape outline)
-    const wallsGroup = createSVGEl('g', {
-      fill: 'none',
-      stroke: '#000000',
-      'stroke-width': dual.wallWidth,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'clip-path': 'url(#shape-clip)',
-    });
-    svgEl.appendChild(wallsGroup);
-
     // Crisp fixed-width black outer silhouette border (inner half of 2*wallWidth)
     svgEl.appendChild(createSVGEl('path', {
       d: shapePath,
@@ -547,12 +536,13 @@ function renderMaze(maze, { animate = false } = {}) {
       'clip-path': 'url(#shape-clip)',
     }));
 
-    // Clean white doorways cutting right through the outer black border at IN & OUT
-    // On white background, omit clip-path so no anti-aliased gray hairline remains at the outer rim
+    // Clean white doorways cutting ONLY the outer black border at IN & OUT (drawn BEFORE interior
+    // walls so large wall widths never bite notches out of neighboring interior walls!).
+    // On white background, omit clip-path so no anti-aliased gray hairline remains at the outer rim.
     const doorsAttrs = {
       fill: 'none',
       stroke: '#ffffff',
-      'stroke-width': Math.max(pathWidth * 1.05, maze.spacing * 0.78),
+      'stroke-width': pathWidth * 0.98,
       'stroke-linecap': 'butt',
     };
     if (bgMode === 'black') doorsAttrs['clip-path'] = 'url(#shape-clip)';
@@ -570,6 +560,17 @@ function renderMaze(maze, { animate = false } = {}) {
       y2: dual.exitOpening.y1,
     }));
     svgEl.appendChild(doorsGroup);
+
+    // Internal fixed-width black walls group (drawn ON TOP of doorway cuts, clipped to shape)
+    const wallsGroup = createSVGEl('g', {
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': dual.wallWidth,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'clip-path': 'url(#shape-clip)',
+    });
+    svgEl.appendChild(wallsGroup);
 
     const solGroup = createSVGEl('g', { id: 'solution-layer', 'clip-path': 'url(#shape-clip)' });
     svgEl.appendChild(solGroup);
