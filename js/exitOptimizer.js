@@ -133,10 +133,14 @@ export function computeSolutionTrickiness(maze) {
  * Always populates `maze.stats.decisionForks` and `maze.stats.trapScore`.
  */
 export function applyExitPlacement(maze, shape, options = {}) {
-  const { exitMode = 'corner' } = options;
+  const {
+    exitMode = 'corner',
+    customEntryTarget = null,
+    customExitTarget = null,
+  } = options;
 
-  // Mode 1: Corner / User-Pinned — keep existing entrance & exit, just add fork stats
-  if (!exitMode || exitMode === 'corner') {
+  // Mode 1 without custom pins: keep default corner entrance & exit, just add fork stats
+  if ((!exitMode || exitMode === 'corner') && !customEntryTarget && !customExitTarget) {
     const trick = computeSolutionTrickiness(maze);
     maze.stats.decisionForks = trick.decisionForks;
     maze.stats.totalForks = trick.totalForks;
@@ -455,23 +459,51 @@ export function applyExitPlacement(maze, shape, options = {}) {
     return { best: scored[0], topScored: scored };
   }
 
-  // 4. Pick (bestInId, bestOutCand) according to `exitMode`
+  // 4. Pick (chosenInId, chosenOutCand) according to `exitMode` and any custom IN / OUT clicks
+  function nearestBoundaryCand(targetPt, outerOnly = false, excludeId = -1) {
+    let best = null;
+    let bestD2 = Infinity;
+    for (let i = 0; i < boundaryCandidates.length; i++) {
+      const bc = boundaryCandidates[i];
+      if (bc.id === excludeId) continue;
+      if (outerOnly && !bc.isOuter) continue;
+      const p = pts[bc.id];
+      const d2 = (p.x - targetPt.x) ** 2 + (p.y - targetPt.y) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = bc;
+      }
+    }
+    return best;
+  }
+
   let chosenInId = rootIntIdx;
   let chosenOutCand = null;
 
-  if (exitMode === 'tricky-far') {
-    // Require exit to lie on the outer perimeter in the far half of the silhouette relative to IN
-    const pr = pts[rootIntIdx];
+  if (customEntryTarget) {
+    // Entry is allowed on both outer perimeter and interior hole rims
+    const inCand = nearestBoundaryCand(customEntryTarget, false);
+    if (inCand) chosenInId = inCand.id;
+  }
+
+  if (customExitTarget) {
+    // Exit is always constrained to the outer perimeter (never inside a hole)
+    chosenOutCand = nearestBoundaryCand(customExitTarget, true, chosenInId);
+  } else if (!exitMode || exitMode === 'corner') {
+    // Default exit target (when only IN was moved via customEntryTarget)
+    chosenOutCand = nearestBoundaryCand(shape.defaultExitTarget, true, chosenInId);
+  } else if (exitMode === 'tricky-far') {
+    const pr = pts[chosenInId];
     let maxSpan = 0;
     for (let i = 0; i < boundaryCandidates.length; i++) {
       if (!boundaryCandidates[i].isOuter) continue;
       const d = Math.hypot(pts[boundaryCandidates[i].id].x - pr.x, pts[boundaryCandidates[i].id].y - pr.y);
       if (d > maxSpan) maxSpan = d;
     }
-    const res = scoreAllCandidatesFromRoot(rootIntIdx, Math.max(S * 2.5, maxSpan * 0.50), true);
+    const res = scoreAllCandidatesFromRoot(chosenInId, Math.max(S * 2.5, maxSpan * 0.50), true);
     if (res) chosenOutCand = res.best.cand;
   } else if (exitMode === 'tricky-any') {
-    const res = scoreAllCandidatesFromRoot(rootIntIdx, S * 2.5, true);
+    const res = scoreAllCandidatesFromRoot(chosenInId, S * 2.5, true);
     if (res) chosenOutCand = res.best.cand;
   } else if (exitMode === 'tricky-pair') {
     // Generalized fork-weighted tree diameter across boundary candidates!
@@ -479,7 +511,6 @@ export function applyExitPlacement(maze, shape, options = {}) {
     let bestPair = null;
 
     const tryRoot = (rId) => {
-      // Score outer-perimeter exits from root rId
       const res = scoreAllCandidatesFromRoot(rId, S * 2.5, true);
       if (!res) return null;
       if (!bestPair || res.best.score > bestPair.score) {
@@ -488,7 +519,6 @@ export function applyExitPlacement(maze, shape, options = {}) {
       return res.best.v;
     };
 
-    // Sweep 1 from first outer boundary node -> find farthest boundary node (including holes!)
     const firstOuter = boundaryCandidates.find((c) => c.isOuter) || boundaryCandidates[0];
     const sweepAll = scoreAllCandidatesFromRoot(firstOuter.id, S * 2.5, false);
     if (sweepAll) {
@@ -497,7 +527,6 @@ export function applyExitPlacement(maze, shape, options = {}) {
       if (b != null) tryRoot(b);
     }
 
-    // Also probe 3 evenly spaced outer boundary candidates + up to 2 hole-rim candidates
     const extraSeeds = 3;
     for (let s = 1; s <= extraSeeds; s++) {
       const idx = Math.floor((s / (extraSeeds + 1)) * boundaryCandidates.length);
@@ -515,8 +544,6 @@ export function applyExitPlacement(maze, shape, options = {}) {
     if (bestPair) {
       chosenInId = bestPair.inId;
       chosenOutCand = bestPair.outCand;
-      // Orient pair so IN is the more top-left ONLY if IN is also on the outer perimeter
-      // (never swap a hole-rim IN into OUT!)
       const pIn = pts[chosenInId];
       const pOut = pts[chosenOutCand.id];
       const inIsOuter = shape.isOuterBoundary ? shape.isOuterBoundary(pIn.x, pIn.y) : true;

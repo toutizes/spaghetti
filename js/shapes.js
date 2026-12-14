@@ -11,14 +11,15 @@
  */
 
 import { pointsToSmoothSVGPath } from './svgUtils.js';
+import { CUSTOM_SHAPE_POLYS } from './customShapePolys.js';
 
 export const BUILTIN_SHAPES = [
   { id: 'rectangle', label: 'Rectangle' },
   { id: 'ellipse', label: 'Ellipse' },
   { id: 'heart', label: 'Heart' },
-  { id: 'apple', label: 'Apple' },
-  { id: 'banana', label: 'Banana' },
-  { id: 'dog', label: 'Dog' },
+  { id: 'tree', label: 'Tree' },
+  { id: 'profile', label: 'Profile' },
+  { id: 'cloud', label: 'Cloud' },
 ];
 
 // ============================================================================
@@ -83,84 +84,34 @@ function getBuiltinNormalizedPolygon(shapeId) {
       return { poly: pts, aspect: 1.08, entryHint: [0.22, 0.14], exitHint: [0.52, 0.94] };
     }
 
-    case 'apple': {
-      // Iconic plump apple with gentle top cleft, tapered dimpled base, and a bold leaf-crown
-      const start = [0.50, 0.21];
-      const segs = [
-        // Right upper lobe
-        [0.57, 0.12, 0.72, 0.11, 0.81, 0.20],
-        // Right side sweeping down
-        [0.92, 0.31, 0.93, 0.54, 0.85, 0.73],
-        // Right bottom curve into base dimple
-        [0.78, 0.88, 0.64, 0.95, 0.54, 0.90],
-        // Subtle center bottom dimple
-        [0.51, 0.88, 0.49, 0.88, 0.46, 0.90],
-        // Left bottom curve
-        [0.36, 0.95, 0.22, 0.88, 0.15, 0.73],
-        // Left side sweeping up
-        [0.07, 0.54, 0.08, 0.31, 0.19, 0.20],
-        // Left upper lobe curving into top cleft
-        [0.28, 0.11, 0.43, 0.12, 0.50, 0.21],
-      ];
-      const poly = sampleClosedCubicBeziers(start, segs, 22);
-      return { poly, aspect: 1.0, entryHint: [0.20, 0.20], exitHint: [0.76, 0.86] };
+    case 'tree': {
+      const d = CUSTOM_SHAPE_POLYS.tree;
+      return {
+        poly: d.poly.map(([x, y]) => ({ x, y })),
+        aspect: d.aspect,
+        entryHint: [0.50, 0.04],
+        exitHint: [0.50, 0.98],
+      };
     }
 
-    case 'banana': {
-      // Bold, thick sweeping crescent banana with classic rounded blunt tips
-      const start = [0.16, 0.20];
-      const segs = [
-        // Top-left blunt stem tip
-        [0.22, 0.15, 0.28, 0.18, 0.29, 0.26],
-        // Inner concave curve sweeping down and right
-        [0.32, 0.46, 0.48, 0.62, 0.76, 0.58],
-        // Bottom-right blunt tip
-        [0.86, 0.56, 0.94, 0.61, 0.91, 0.70],
-        // Outer convex belly curving back left & up
-        [0.83, 0.86, 0.54, 0.94, 0.31, 0.80],
-        // Outer left curve back up to top-left tip
-        [0.12, 0.67, 0.07, 0.40, 0.16, 0.20],
-      ];
-      const poly = sampleClosedCubicBeziers(start, segs, 28);
-      return { poly, aspect: 1.25, entryHint: [0.18, 0.20], exitHint: [0.89, 0.66] };
+    case 'profile': {
+      const d = CUSTOM_SHAPE_POLYS.profile;
+      return {
+        poly: d.poly.map(([x, y]) => ({ x, y })),
+        aspect: d.aspect,
+        entryHint: [0.22, 0.14],
+        exitHint: [0.50, 0.96],
+      };
     }
 
-    case 'dog': {
-      // Bold, charming side-profile standing dog (snout left, floppy ear, sturdy legs, perky tail right)
-      // Every limb is generously proportioned so multiple spaghetti strands flow smoothly into legs/head/tail
-      const start = [0.06, 0.34]; // Nose tip
-      const segs = [
-        // Top of snout -> forehead
-        [0.06, 0.27, 0.14, 0.25, 0.20, 0.24],
-        // Forehead -> top of head & perky rounded ear
-        [0.23, 0.15, 0.29, 0.08, 0.34, 0.12],
-        // Back of ear -> nape of neck
-        [0.39, 0.16, 0.38, 0.26, 0.41, 0.31],
-        // Strong straight-ish back toward rump
-        [0.52, 0.33, 0.66, 0.32, 0.77, 0.32],
-        // Perky curved tail rising up-right
-        [0.83, 0.28, 0.89, 0.18, 0.94, 0.22],
-        // Tail tip curving back down into rump
-        [0.98, 0.26, 0.93, 0.38, 0.87, 0.44],
-        // Rounded hind hip -> back of rear leg
-        [0.91, 0.53, 0.90, 0.68, 0.88, 0.84],
-        // Rear paw bottom
-        [0.87, 0.91, 0.75, 0.92, 0.72, 0.85],
-        // Inner rear leg rising into concave belly arch
-        [0.70, 0.74, 0.71, 0.66, 0.67, 0.64],
-        // Concave belly underside
-        [0.58, 0.62, 0.48, 0.63, 0.42, 0.65],
-        // Inner front leg descending to front paw
-        [0.39, 0.68, 0.39, 0.77, 0.38, 0.85],
-        // Front paw bottom
-        [0.37, 0.92, 0.24, 0.92, 0.22, 0.85],
-        // Front chest sweeping up to throat
-        [0.20, 0.72, 0.21, 0.56, 0.22, 0.47],
-        // Under-jaw back to nose
-        [0.14, 0.46, 0.06, 0.43, 0.06, 0.34],
-      ];
-      const poly = sampleClosedCubicBeziers(start, segs, 16);
-      return { poly, aspect: 1.28, entryHint: [0.06, 0.34], exitHint: [0.86, 0.86] };
+    case 'cloud': {
+      const d = CUSTOM_SHAPE_POLYS.cloud;
+      return {
+        poly: d.poly.map(([x, y]) => ({ x, y })),
+        aspect: d.aspect,
+        entryHint: [0.12, 0.30],
+        exitHint: [0.86, 0.72],
+      };
     }
 
     default:
@@ -809,7 +760,7 @@ export function createBuiltinShape(shapeId, width, height) {
     }
   }
 
-  const exactSVGPath = polygonToSVGPath(canvasPoly, 2);
+  const exactSVGPath = polygonToSVGPath(canvasPoly, canvasPoly.length > 100 ? 1 : 1, 1);
   const entryHint = def.entryHint
     ? (() => { const p = mapPt(def.entryHint[0], def.entryHint[1]); return [p.x, p.y]; })()
     : null;

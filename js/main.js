@@ -13,10 +13,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const ANIMATION_DURATION_SEC = 15.0; // 10x slower progressive strand-growth playback
 
 // DOM Elements
+const appEl = document.querySelector('.app');
+const btnToggleAdvanced = document.getElementById('btn-toggle-advanced');
+const btnCloseAdvanced = document.getElementById('btn-close-advanced');
+const advancedPanel = document.getElementById('advanced-panel');
 const svgEl = document.getElementById('maze-svg');
 const algoButtons = document.querySelectorAll('.algo-btn[data-algo]');
 const algoControlGroups = document.querySelectorAll('[data-algo-controls]');
 const shapeButtons = document.querySelectorAll('.shape-btn[data-shape]');
+const uploadTile = document.getElementById('upload-tile');
+const uploadPill = document.getElementById('upload-pill');
 const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
 const inputShapeFile = document.getElementById('input-shape-file');
 const uploadName = document.getElementById('upload-name');
@@ -28,10 +34,17 @@ const ctrlExitMode = document.getElementById('ctrl-exitMode');
 
 const btnGenerate = document.getElementById('btn-generate');
 const btnAnimate = document.getElementById('btn-animate');
+const btnStageAnimate = document.getElementById('btn-stage-animate');
+const btnStageSolution = document.getElementById('btn-stage-solution');
+const btnStagePdf = document.getElementById('btn-stage-pdf');
 const btnDownload = document.getElementById('btn-download');
 const btnSharePdf = document.getElementById('btn-share-pdf');
 const btnRegenSeed = document.getElementById('btn-regen-seed');
 const inputSeed = document.getElementById('input-seed');
+
+const footForks = document.getElementById('foot-forks');
+const footPacking = document.getElementById('foot-packing');
+const footSeed = document.getElementById('foot-seed');
 
 const togglePdfSolution = document.getElementById('toggle-pdf-solution');
 
@@ -40,14 +53,9 @@ const ctrlPathWidth = document.getElementById('ctrl-pathWidth');
 const ctrlWallRatio = document.getElementById('ctrl-wallRatio');
 const ctrlSize = document.getElementById('ctrl-size');
 const ctrlBgMode = document.getElementById('ctrl-bgMode');
-const adaptiveControlsEl = document.getElementById('adaptive-controls');
-const ctrlMaxWiden = document.getElementById('ctrl-maxWiden');
-const ctrlMaxSlope = document.getElementById('ctrl-maxSlope');
 
 const valPathWidth = document.getElementById('val-pathWidth');
 const valWallRatio = document.getElementById('val-wallRatio');
-const valMaxWiden = document.getElementById('val-maxWiden');
-const valMaxSlope = document.getElementById('val-maxSlope');
 
 // Algorithm #1 (Streamlines) controls
 const ctrlTurnRadius = document.getElementById('ctrl-turnRadiusFactor');
@@ -161,8 +169,6 @@ function readParams() {
     width,
     height,
     shape,
-    entryTarget: customEntryTarget,
-    exitTarget: customExitTarget,
     pathWidth: parseFloat(ctrlPathWidth.value),
     wallRatio: parseFloat(ctrlWallRatio.value),
     seed: parseInt(inputSeed.value, 10) || 1,
@@ -186,7 +192,7 @@ function readParams() {
     return {
       ...ELASTIC_DEFAULTS,
       ...shared,
-      freeExit: ctrlExitMode.value !== 'corner',
+      freeExit: true,
       growthSteps: parseInt(ctrlGrowthSteps.value, 10),
       stiffness: parseFloat(ctrlStiffness.value),
       branchRate: parseFloat(ctrlBranchRate.value),
@@ -251,10 +257,6 @@ function updateLabels() {
   valRdIterations.textContent = ctrlRdIterations.value;
   valWavelengthScale.textContent = `${parseFloat(ctrlWavelengthScale.value).toFixed(2)}×`;
   valRdSmooth.textContent = ctrlRdSmooth.value;
-
-  // Adaptive path labels
-  valMaxWiden.textContent = `${parseFloat(ctrlMaxWiden.value).toFixed(2)}×`;
-  valMaxSlope.textContent = parseFloat(ctrlMaxSlope.value).toFixed(2);
 }
 
 function setAlgorithm(algo, shouldRegen = true) {
@@ -268,16 +270,34 @@ function setAlgorithm(algo, shouldRegen = true) {
   if (shouldRegen) regenerate({ newSeed: false, animate: false });
 }
 
+const PORTRAIT_SHAPES = new Set(['tree', 'profile']);
+
 function setShape(shapeId) {
   currentShapeId = shapeId;
   customEntryTarget = null;
   customExitTarget = null;
   setPickMode(null);
+
+  // Auto-select natural canvas orientation per shape (user can still override Size afterward)
+  if (shapeId === 'custom' && customImageEl) {
+    const iw = customImageEl.naturalWidth || customImageEl.width || 1;
+    const ih = customImageEl.naturalHeight || customImageEl.height || 1;
+    ctrlSize.value = ih > iw * 1.05 ? '600x800' : '840x600';
+  } else if (PORTRAIT_SHAPES.has(shapeId)) {
+    ctrlSize.value = '600x800';
+  } else {
+    ctrlSize.value = '840x600';
+  }
+
   shapeButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.shape === shapeId);
   });
+  if (uploadTile) uploadTile.classList.toggle('active', shapeId === 'custom');
   if (shapeId !== 'custom') {
     uploadName.textContent = '';
+    if (uploadPill) uploadPill.classList.add('hidden');
+  } else if (uploadPill) {
+    uploadPill.classList.remove('hidden');
   }
   regenerate({ newSeed: false, animate: false });
 }
@@ -289,12 +309,19 @@ function setPickMode(mode) {
   svgEl.classList.toggle('pick-cursor', mode !== null);
 }
 
+function setAnimateButtonState(running) {
+  btnAnimate.textContent = running ? 'Stop' : 'Animate';
+  if (btnStageAnimate) {
+    btnStageAnimate.textContent = running ? '■ Stop' : '▶ Animate';
+  }
+}
+
 function stopAnimation() {
   if (animFrameId != null) {
     cancelAnimationFrame(animFrameId);
     animFrameId = null;
   }
-  btnAnimate.textContent = 'Animate';
+  setAnimateButtonState(false);
 }
 
 function createSVGEl(tag, attrs = {}) {
@@ -395,7 +422,6 @@ function setDisplayMode(mode) {
   modeButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
-  adaptiveControlsEl.classList.toggle('hidden', mode !== 'adaptive');
   if (currentMaze) {
     renderMaze(currentMaze, { animate: false });
   }
@@ -411,12 +437,11 @@ function getDualWallsForCurrentMaze() {
 
 function getAdaptiveRibbonsForCurrentMaze() {
   if (!currentMaze) return null;
-  const maxWiden = parseFloat(ctrlMaxWiden.value);
-  const maxSlope = parseFloat(ctrlMaxSlope.value);
-  const key = `${maxWiden.toFixed(2)}|${maxSlope.toFixed(2)}`;
-  if (!currentAdaptiveRibbons || currentAdaptiveKey !== key) {
-    currentAdaptiveRibbons = buildAdaptiveRibbons(currentMaze, getActiveShape(), { maxWiden, maxSlope });
-    currentAdaptiveKey = key;
+  if (!currentAdaptiveRibbons) {
+    currentAdaptiveRibbons = buildAdaptiveRibbons(currentMaze, getActiveShape(), {
+      maxWiden: 1.9,
+      maxSlope: 0.14,
+    });
   }
   return currentAdaptiveRibbons;
 }
@@ -452,12 +477,16 @@ function renderMaze(maze, { animate = false } = {}) {
   svgEl.setAttribute('height', height);
   svgEl.innerHTML = '';
 
-  // Update stats
+  // Update stats & subtle footer pills
   statBranches.textContent = stats.branchCount;
   statCoverage.textContent = `${stats.coveragePct}%`;
   statSolution.textContent = `${stats.solutionLength} px`;
   statForks.textContent = stats.decisionForks != null ? `${stats.decisionForks}` : '—';
   statScore.textContent = stats.trapScore != null ? `${stats.trapScore}` : '—';
+  if (footForks) footForks.textContent = `${stats.decisionForks ?? 0} tricky forks`;
+  if (footPacking) footPacking.textContent = `${stats.coveragePct}% packed`;
+  if (footSeed) footSeed.textContent = `Seed #${inputSeed.value}`;
+  if (btnStageSolution) btnStageSolution.classList.toggle('active', toggleSolution.checked);
   positionMarkers(maze);
 
   // =========================================================================
@@ -563,7 +592,7 @@ function renderMaze(maze, { animate = false } = {}) {
     }
 
     // 10x slower progressive animation of fixed-width black walls
-    btnAnimate.textContent = 'Stop';
+    setAnimateButtonState(true);
     const tipDot = createSVGEl('circle', {
       r: Math.max(3, dual.wallWidth * 1.1),
       fill: '#ff9f0a',
@@ -636,7 +665,7 @@ function renderMaze(maze, { animate = false } = {}) {
       } else {
         tipDot.remove();
         animFrameId = null;
-        btnAnimate.textContent = 'Animate';
+        setAnimateButtonState(false);
         drawDualSolution();
       }
     }
@@ -758,7 +787,7 @@ function renderMaze(maze, { animate = false } = {}) {
   // =========================================================================
   // 10x Slower Progressive Strand-Growth Animation (~15 seconds total)
   // =========================================================================
-  btnAnimate.textContent = 'Stop';
+  setAnimateButtonState(true);
 
   const tipDot = createSVGEl('circle', {
     r: Math.max(3, pathWidth * 0.45),
@@ -835,7 +864,7 @@ function renderMaze(maze, { animate = false } = {}) {
     } else {
       tipDot.remove();
       animFrameId = null;
-      btnAnimate.textContent = 'Animate';
+      setAnimateButtonState(false);
       drawSolution();
     }
   }
@@ -865,17 +894,24 @@ function regenerate({ newSeed = false, animate = false } = {}) {
   updateLabels();
   const params = readParams();
   baseMaze = generateMazeForAlgo(currentAlgo, params);
-  const maze = applyExitPlacement(baseMaze, params.shape, { exitMode: ctrlExitMode.value });
+  const maze = applyExitPlacement(baseMaze, params.shape, {
+    exitMode: ctrlExitMode.value,
+    customEntryTarget,
+    customExitTarget,
+  });
   renderMaze(maze, { animate });
 }
 
 function reapplyExitMode() {
-  if (!baseMaze || currentAlgo === 'elastic') {
-    // Elastic uses freeExit during growth, so regenerate cleanly
+  if (!baseMaze) {
     regenerate({ newSeed: false, animate: false });
     return;
   }
-  const maze = applyExitPlacement(baseMaze, getActiveShape(), { exitMode: ctrlExitMode.value });
+  const maze = applyExitPlacement(baseMaze, getActiveShape(), {
+    exitMode: ctrlExitMode.value,
+    customEntryTarget,
+    customExitTarget,
+  });
   renderMaze(maze, { animate: false });
 }
 
@@ -923,7 +959,7 @@ btnResetPins.addEventListener('click', () => {
   customEntryTarget = null;
   customExitTarget = null;
   setPickMode(null);
-  regenerate({ newSeed: false, animate: false });
+  reapplyExitMode();
 });
 
 svgEl.addEventListener('click', (e) => {
@@ -934,14 +970,14 @@ svgEl.addEventListener('click', (e) => {
   if (pickMode === 'in') {
     customEntryTarget = { x, y };
     if (ctrlExitMode.value === 'tricky-pair') {
-      ctrlExitMode.value = 'tricky-far';
+      ctrlExitMode.value = 'tricky-any';
     }
   } else {
     customExitTarget = { x, y };
     ctrlExitMode.value = 'corner';
   }
   setPickMode(null);
-  regenerate({ newSeed: false, animate: false });
+  reapplyExitMode();
 });
 
 ctrlExitMode.addEventListener('change', () => {
@@ -952,8 +988,7 @@ ctrlExitMode.addEventListener('change', () => {
   reapplyExitMode();
 });
 
-btnGenerate.addEventListener('click', () => regenerate({ newSeed: true, animate: false }));
-btnAnimate.addEventListener('click', () => {
+function handleAnimateClick() {
   if (animFrameId != null) {
     if (currentMaze) renderMaze(currentMaze, { animate: false });
     return;
@@ -963,7 +998,21 @@ btnAnimate.addEventListener('click', () => {
   } else {
     regenerate({ newSeed: false, animate: true });
   }
-});
+}
+
+btnGenerate.addEventListener('click', () => regenerate({ newSeed: true, animate: false }));
+btnAnimate.addEventListener('click', handleAnimateClick);
+if (btnStageAnimate) btnStageAnimate.addEventListener('click', handleAnimateClick);
+if (btnStageSolution) {
+  btnStageSolution.addEventListener('click', () => {
+    toggleSolution.checked = !toggleSolution.checked;
+    btnStageSolution.classList.toggle('active', toggleSolution.checked);
+    if (currentMaze) renderMaze(currentMaze, { animate: false });
+  });
+}
+if (btnStagePdf) {
+  btnStagePdf.addEventListener('click', () => btnSharePdf.click());
+}
 btnRegenSeed.addEventListener('click', () => regenerate({ newSeed: false, animate: false }));
 inputSeed.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') regenerate({ newSeed: false, animate: false });
@@ -1011,19 +1060,6 @@ ctrlSize.addEventListener('change', () => {
 ctrlBgMode.addEventListener('change', () => {
   if (currentMaze) renderMaze(currentMaze, { animate: false });
 });
-
-let adaptiveDebounce = null;
-function scheduleAdaptiveRerender() {
-  updateLabels();
-  clearTimeout(adaptiveDebounce);
-  adaptiveDebounce = setTimeout(() => {
-    if (currentMaze && displayMode === 'adaptive') {
-      renderMaze(currentMaze, { animate: false });
-    }
-  }, 50);
-}
-ctrlMaxWiden.addEventListener('input', scheduleAdaptiveRerender);
-ctrlMaxSlope.addEventListener('input', scheduleAdaptiveRerender);
 
 toggleSolution.addEventListener('change', () => {
   if (currentMaze) renderMaze(currentMaze, { animate: false });
@@ -1103,6 +1139,23 @@ btnDownload.addEventListener('click', () => {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 });
+
+function setAdvancedOpen(open) {
+  if (!advancedPanel || !appEl || !btnToggleAdvanced) return;
+  advancedPanel.classList.toggle('hidden', !open);
+  appEl.classList.toggle('advanced-open', open);
+  btnToggleAdvanced.classList.toggle('active', open);
+  btnToggleAdvanced.setAttribute('aria-expanded', String(open));
+}
+
+if (btnToggleAdvanced) {
+  btnToggleAdvanced.addEventListener('click', () => {
+    setAdvancedOpen(advancedPanel.classList.contains('hidden'));
+  });
+}
+if (btnCloseAdvanced) {
+  btnCloseAdvanced.addEventListener('click', () => setAdvancedOpen(false));
+}
 
 // Initial render (default to #2 Poisson-Disk Voronoi since user liked it best)
 setAlgorithm('voronoi', false);
