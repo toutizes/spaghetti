@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spaghetti Maze Generator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <header class="brand">
+        <h1>Spaghetti Maze</h1>
+        <p class="subtitle">Tightly packed, non-overlapping organic B&amp;W mazes</p>
+      </header>
+
+      <section class="panel">
+        <h2 class="panel-title">Algorithm</h2>
+        <div class="algo-list" id="algo-list">
+          <button class="algo-btn active" data-algo="streamlines">
+            <span class="algo-num">#1</span>
+            <span class="algo-name">Branching Streamlines</span>
+          </button>
+          <button class="algo-btn" data-algo="voronoi">
+            <span class="algo-num">#2</span>
+            <span class="algo-name">Poisson-Disk Voronoi</span>
+          </button>
+          <button class="algo-btn" data-algo="elastic">
+            <span class="algo-num">#3</span>
+            <span class="algo-name">Elastic Curve Packing</span>
+          </button>
+          <button class="algo-btn" data-algo="reaction">
+            <span class="algo-num">#4</span>
+            <span class="algo-name">Reaction-Diffusion</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Shape</h2>
+        <div class="shape-grid" id="shape-grid">
+          <button class="shape-btn active" data-shape="rectangle">Rectangle</button>
+          <button class="shape-btn" data-shape="ellipse">Ellipse</button>
+          <button class="shape-btn" data-shape="heart">Heart</button>
+          <button class="shape-btn" data-shape="apple">Apple</button>
+          <button class="shape-btn" data-shape="banana">Banana</button>
+          <button class="shape-btn" data-shape="dog">Dog</button>
+        </div>
+        <div class="upload-row">
+          <label class="btn small upload-label" for="input-shape-file">Upload SVG / PNG…</label>
+          <input id="input-shape-file" type="file" accept=".svg,image/*" class="hidden-file" />
+          <span class="upload-name" id="upload-name"></span>
+        </div>
+        <div class="pick-row">
+          <button id="btn-pick-in" class="btn small" title="Click outline to place entrance">Place IN</button>
+          <button id="btn-pick-out" class="btn small" title="Click outline to place exit">Place OUT</button>
+          <button id="btn-reset-pins" class="btn small" title="Reset IN/OUT to defaults">Reset</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="action-row">
+          <button id="btn-generate" class="btn primary">New Maze</button>
+          <button id="btn-animate" class="btn">Animate</button>
+          <button id="btn-download" class="btn">SVG ↓</button>
+        </div>
+        <div class="seed-row">
+          <label for="input-seed">Seed</label>
+          <input id="input-seed" type="number" value="42" step="1" />
+          <button id="btn-regen-seed" class="btn small">Apply</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Geometry &amp; Packing</h2>
+
+        <div class="control">
+          <div class="control-head">
+            <label for="ctrl-pathWidth">Path Width</label>
+            <span id="val-pathWidth">8 px</span>
+          </div>
+          <input id="ctrl-pathWidth" type="range" min="5" max="24" step="1" value="8" />
+        </div>
+
+        <div class="control">
+          <div class="control-head">
+            <label for="ctrl-wallRatio">Black Wall / Path Ratio</label>
+            <span id="val-wallRatio">0.35×</span>
+          </div>
+          <input id="ctrl-wallRatio" type="range" min="0.15" max="1.20" step="0.01" value="0.35" />
+        </div>
+
+        <!-- Algorithm #1: Branching Streamlines Controls -->
+        <div class="algo-controls" data-algo-controls="streamlines">
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-turnRadiusFactor">Min Turn Radius</label>
+              <span id="val-turnRadiusFactor">0.92× S</span>
+            </div>
+            <input id="ctrl-turnRadiusFactor" type="range" min="0.60" max="1.30" step="0.02" value="0.92" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-curviness">Curviness / Meander</label>
+              <span id="val-curviness">0.75</span>
+            </div>
+            <input id="ctrl-curviness" type="range" min="0.0" max="1.6" step="0.05" value="0.75" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-noiseScale">Wave Frequency</label>
+              <span id="val-noiseScale">0.0100</span>
+            </div>
+            <input id="ctrl-noiseScale" type="range" min="0.002" max="0.020" step="0.0005" value="0.0100" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-hugging">Parallel Hugging</label>
+              <span id="val-hugging">0.10</span>
+            </div>
+            <input id="ctrl-hugging" type="range" min="0.0" max="2.0" step="0.05" value="0.10" />
+          </div>
+        </div>
+
+        <!-- Algorithm #2: Poisson-Disk Voronoi Controls -->
+        <div class="algo-controls hidden" data-algo-controls="voronoi">
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-relaxIterations">Packing / Relaxation</label>
+              <span id="val-relaxIterations">4</span>
+            </div>
+            <input id="ctrl-relaxIterations" type="range" min="0" max="6" step="1" value="4" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-parallelism">Parallel Paths</label>
+              <span id="val-parallelism">1.50</span>
+            </div>
+            <input id="ctrl-parallelism" type="range" min="0.0" max="2.4" step="0.05" value="1.50" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-momentum">Path Momentum</label>
+              <span id="val-momentum">0.90</span>
+            </div>
+            <input id="ctrl-momentum" type="range" min="0.0" max="1.0" step="0.05" value="0.90" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-flowStrength">Flow Field Alignment</label>
+              <span id="val-flowStrength">1.25</span>
+            </div>
+            <input id="ctrl-flowStrength" type="range" min="0.0" max="2.0" step="0.05" value="1.25" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-vNoiseScale">Wave Frequency</label>
+              <span id="val-vNoiseScale">0.0045</span>
+            </div>
+            <input id="ctrl-vNoiseScale" type="range" min="0.002" max="0.020" step="0.0005" value="0.0045" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-winding">Corridor Winding</label>
+              <span id="val-winding">0.97</span>
+            </div>
+            <input id="ctrl-winding" type="range" min="0.30" max="1.00" step="0.01" value="0.97" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-smoothIterations">Curve Smoothing</label>
+              <span id="val-smoothIterations">5</span>
+            </div>
+            <input id="ctrl-smoothIterations" type="range" min="0" max="8" step="1" value="5" />
+          </div>
+        </div>
+
+        <!-- Algorithm #3: Elastic Curve Packing Controls -->
+        <div class="algo-controls hidden" data-algo-controls="elastic">
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-growthSteps">Growth Iterations</label>
+              <span id="val-growthSteps">130</span>
+            </div>
+            <input id="ctrl-growthSteps" type="range" min="40" max="200" step="5" value="130" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-stiffness">Bending Stiffness</label>
+              <span id="val-stiffness">0.55</span>
+            </div>
+            <input id="ctrl-stiffness" type="range" min="0.10" max="1.00" step="0.05" value="0.55" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-branchRate">Fork Density</label>
+              <span id="val-branchRate">0.55</span>
+            </div>
+            <input id="ctrl-branchRate" type="range" min="0.10" max="1.00" step="0.05" value="0.55" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-buckleForce">Buckling / Wrinkle</label>
+              <span id="val-buckleForce">0.65</span>
+            </div>
+            <input id="ctrl-buckleForce" type="range" min="0.10" max="1.00" step="0.05" value="0.65" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-settleSteps">Elastic Settling</label>
+              <span id="val-settleSteps">28</span>
+            </div>
+            <input id="ctrl-settleSteps" type="range" min="5" max="50" step="1" value="28" />
+          </div>
+        </div>
+
+        <!-- Algorithm #4: Reaction-Diffusion Controls -->
+        <div class="algo-controls hidden" data-algo-controls="reaction">
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-feed">Feed Rate (F)</label>
+              <span id="val-feed">0.037</span>
+            </div>
+            <input id="ctrl-feed" type="range" min="0.026" max="0.048" step="0.001" value="0.037" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-kill">Kill Rate (k)</label>
+              <span id="val-kill">0.0600</span>
+            </div>
+            <input id="ctrl-kill" type="range" min="0.0560" max="0.0640" step="0.0005" value="0.0600" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-rdIterations">Simulation Steps</label>
+              <span id="val-rdIterations">360</span>
+            </div>
+            <input id="ctrl-rdIterations" type="range" min="160" max="640" step="20" value="360" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-wavelengthScale">Stripe Scale</label>
+              <span id="val-wavelengthScale">1.00×</span>
+            </div>
+            <input id="ctrl-wavelengthScale" type="range" min="0.70" max="1.40" step="0.02" value="1.00" />
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="ctrl-rdSmooth">Curve Smoothing</label>
+              <span id="val-rdSmooth">4</span>
+            </div>
+            <input id="ctrl-rdSmooth" type="range" min="0" max="8" step="1" value="4" />
+          </div>
+        </div>
+
+        <div class="control">
+          <div class="control-head">
+            <label for="ctrl-size">Canvas Size</label>
+          </div>
+          <select id="ctrl-size">
+            <option value="840x600" selected>840 × 600 (Landscape)</option>
+            <option value="720x720">720 × 720 (Square)</option>
+            <option value="1040x720">1040 × 720 (Large)</option>
+            <option value="600x800">600 × 800 (Portrait)</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Display</h2>
+        <div class="control">
+          <div class="control-head">
+            <label>Render Style</label>
+          </div>
+          <div class="mode-toggle" id="display-mode-toggle">
+            <button class="mode-btn" data-mode="primal">Fixed White Path</button>
+            <button class="mode-btn active" data-mode="dual">Dual (Fixed Walls)</button>
+          </div>
+        </div>
+        <div class="control">
+          <div class="control-head">
+            <label for="ctrl-bgMode">Outside Shape</label>
+          </div>
+          <select id="ctrl-bgMode">
+            <option value="silhouette" selected>White Silhouette (Print-ready)</option>
+            <option value="black">Solid Black Frame</option>
+          </select>
+        </div>
+        <label class="checkbox-row">
+          <input id="toggle-solution" type="checkbox" />
+          <span>Show solution path</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="toggle-markers" type="checkbox" checked />
+          <span>Show entry / exit markers</span>
+        </label>
+      </section>
+
+      <section class="panel stats-panel">
+        <h2 class="panel-title">Stats</h2>
+        <dl class="stats-grid">
+          <div><dt>Branches</dt><dd id="stat-branches">—</dd></div>
+          <div><dt>Packing</dt><dd id="stat-coverage">—</dd></div>
+          <div><dt>Solution</dt><dd id="stat-solution">—</dd></div>
+          <div><dt>Time</dt><dd id="stat-time">—</dd></div>
+        </dl>
+      </section>
+    </aside>
+
+    <main class="stage">
+      <div class="svg-frame" id="svg-frame">
+        <div class="marker marker-in" id="marker-in">IN →</div>
+        <svg id="maze-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="marker marker-out" id="marker-out">→ OUT</div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

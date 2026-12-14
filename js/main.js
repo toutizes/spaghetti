@@ -1,0 +1,922 @@
+import { generateStreamlinesMaze, STREAMLINES_DEFAULTS } from './algos/streamlines.js';
+import { generateVoronoiMaze, VORONOI_DEFAULTS } from './algos/voronoiTree.js';
+import { generateElasticMaze, ELASTIC_DEFAULTS } from './algos/elasticGrowth.js';
+import { generateReactionMaze, REACTION_DEFAULTS } from './algos/reactionDiffusion.js';
+import { createBuiltinShape, createShapeFromImage } from './shapes.js';
+import { buildDualWalls } from './dualWalls.js';
+import { pointsToSmoothSVGPath, buildStandaloneSVG } from './svgUtils.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ANIMATION_DURATION_SEC = 15.0; // 10x slower progressive strand-growth playback
+
+// DOM Elements
+const svgEl = document.getElementById('maze-svg');
+const algoButtons = document.querySelectorAll('.algo-btn[data-algo]');
+const algoControlGroups = document.querySelectorAll('[data-algo-controls]');
+const shapeButtons = document.querySelectorAll('.shape-btn[data-shape]');
+const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
+const inputShapeFile = document.getElementById('input-shape-file');
+const uploadName = document.getElementById('upload-name');
+
+const btnPickIn = document.getElementById('btn-pick-in');
+const btnPickOut = document.getElementById('btn-pick-out');
+const btnResetPins = document.getElementById('btn-reset-pins');
+
+const btnGenerate = document.getElementById('btn-generate');
+const btnAnimate = document.getElementById('btn-animate');
+const btnDownload = document.getElementById('btn-download');
+const btnRegenSeed = document.getElementById('btn-regen-seed');
+const inputSeed = document.getElementById('input-seed');
+
+// Shared controls
+const ctrlPathWidth = document.getElementById('ctrl-pathWidth');
+const ctrlWallRatio = document.getElementById('ctrl-wallRatio');
+const ctrlSize = document.getElementById('ctrl-size');
+const ctrlBgMode = document.getElementById('ctrl-bgMode');
+
+const valPathWidth = document.getElementById('val-pathWidth');
+const valWallRatio = document.getElementById('val-wallRatio');
+
+// Algorithm #1 (Streamlines) controls
+const ctrlTurnRadius = document.getElementById('ctrl-turnRadiusFactor');
+const ctrlCurviness = document.getElementById('ctrl-curviness');
+const ctrlNoiseScale = document.getElementById('ctrl-noiseScale');
+const ctrlHugging = document.getElementById('ctrl-hugging');
+
+const valTurnRadius = document.getElementById('val-turnRadiusFactor');
+const valCurviness = document.getElementById('val-curviness');
+const valNoiseScale = document.getElementById('val-noiseScale');
+const valHugging = document.getElementById('val-hugging');
+
+// Algorithm #2 (Voronoi) controls
+const ctrlRelaxIterations = document.getElementById('ctrl-relaxIterations');
+const ctrlParallelism = document.getElementById('ctrl-parallelism');
+const ctrlMomentum = document.getElementById('ctrl-momentum');
+const ctrlFlowStrength = document.getElementById('ctrl-flowStrength');
+const ctrlVNoiseScale = document.getElementById('ctrl-vNoiseScale');
+const ctrlWinding = document.getElementById('ctrl-winding');
+const ctrlSmoothIterations = document.getElementById('ctrl-smoothIterations');
+
+const valRelaxIterations = document.getElementById('val-relaxIterations');
+const valParallelism = document.getElementById('val-parallelism');
+const valMomentum = document.getElementById('val-momentum');
+const valFlowStrength = document.getElementById('val-flowStrength');
+const valVNoiseScale = document.getElementById('val-vNoiseScale');
+const valWinding = document.getElementById('val-winding');
+const valSmoothIterations = document.getElementById('val-smoothIterations');
+
+// Algorithm #3 (Elastic) controls
+const ctrlGrowthSteps = document.getElementById('ctrl-growthSteps');
+const ctrlStiffness = document.getElementById('ctrl-stiffness');
+const ctrlBranchRate = document.getElementById('ctrl-branchRate');
+const ctrlBuckleForce = document.getElementById('ctrl-buckleForce');
+const ctrlSettleSteps = document.getElementById('ctrl-settleSteps');
+
+const valGrowthSteps = document.getElementById('val-growthSteps');
+const valStiffness = document.getElementById('val-stiffness');
+const valBranchRate = document.getElementById('val-branchRate');
+const valBuckleForce = document.getElementById('val-buckleForce');
+const valSettleSteps = document.getElementById('val-settleSteps');
+
+// Algorithm #4 (Reaction-Diffusion) controls
+const ctrlFeed = document.getElementById('ctrl-feed');
+const ctrlKill = document.getElementById('ctrl-kill');
+const ctrlRdIterations = document.getElementById('ctrl-rdIterations');
+const ctrlWavelengthScale = document.getElementById('ctrl-wavelengthScale');
+const ctrlRdSmooth = document.getElementById('ctrl-rdSmooth');
+
+const valFeed = document.getElementById('val-feed');
+const valKill = document.getElementById('val-kill');
+const valRdIterations = document.getElementById('val-rdIterations');
+const valWavelengthScale = document.getElementById('val-wavelengthScale');
+const valRdSmooth = document.getElementById('val-rdSmooth');
+
+const toggleSolution = document.getElementById('toggle-solution');
+const toggleMarkers = document.getElementById('toggle-markers');
+const markerIn = document.getElementById('marker-in');
+const markerOut = document.getElementById('marker-out');
+
+const statBranches = document.getElementById('stat-branches');
+const statCoverage = document.getElementById('stat-coverage');
+const statSolution = document.getElementById('stat-solution');
+const statTime = document.getElementById('stat-time');
+
+// State
+let currentAlgo = 'voronoi'; // Start on #2 (user's favorite!)
+let currentShapeId = 'rectangle';
+let displayMode = 'dual'; // 'primal' (fixed white path) | 'dual' (fixed black walls)
+let customImageEl = null;
+let customImageLabel = '';
+let cachedShapeKey = '';
+let cachedShape = null;
+
+let customEntryTarget = null;
+let customExitTarget = null;
+let pickMode = null; // 'in' | 'out' | null
+
+let currentMaze = null;
+let currentDualWalls = null;
+let animFrameId = null;
+
+function getCanvasSize() {
+  const [wStr, hStr] = ctrlSize.value.split('x');
+  return { width: parseInt(wStr, 10), height: parseInt(hStr, 10) };
+}
+
+function getActiveShape() {
+  const { width, height } = getCanvasSize();
+  const key = `${currentShapeId}|${customImageLabel}|${width}x${height}`;
+  if (cachedShape && cachedShapeKey === key) return cachedShape;
+
+  if (currentShapeId === 'custom' && customImageEl) {
+    cachedShape = createShapeFromImage(customImageEl, width, height, customImageLabel || 'custom');
+  } else {
+    cachedShape = createBuiltinShape(currentShapeId, width, height);
+  }
+  cachedShapeKey = key;
+  return cachedShape;
+}
+
+function readParams() {
+  const { width, height } = getCanvasSize();
+  const shape = getActiveShape();
+  const shared = {
+    width,
+    height,
+    shape,
+    entryTarget: customEntryTarget,
+    exitTarget: customExitTarget,
+    pathWidth: parseFloat(ctrlPathWidth.value),
+    wallRatio: parseFloat(ctrlWallRatio.value),
+    seed: parseInt(inputSeed.value, 10) || 1,
+  };
+
+  if (currentAlgo === 'voronoi') {
+    return {
+      ...VORONOI_DEFAULTS,
+      ...shared,
+      relaxIterations: parseInt(ctrlRelaxIterations.value, 10),
+      parallelism: parseFloat(ctrlParallelism.value),
+      momentum: parseFloat(ctrlMomentum.value),
+      flowStrength: parseFloat(ctrlFlowStrength.value),
+      noiseScale: parseFloat(ctrlVNoiseScale.value),
+      winding: parseFloat(ctrlWinding.value),
+      smoothIterations: parseInt(ctrlSmoothIterations.value, 10),
+    };
+  }
+
+  if (currentAlgo === 'elastic') {
+    return {
+      ...ELASTIC_DEFAULTS,
+      ...shared,
+      growthSteps: parseInt(ctrlGrowthSteps.value, 10),
+      stiffness: parseFloat(ctrlStiffness.value),
+      branchRate: parseFloat(ctrlBranchRate.value),
+      buckleForce: parseFloat(ctrlBuckleForce.value),
+      settleSteps: parseInt(ctrlSettleSteps.value, 10),
+    };
+  }
+
+  if (currentAlgo === 'reaction') {
+    return {
+      ...REACTION_DEFAULTS,
+      ...shared,
+      feed: parseFloat(ctrlFeed.value),
+      kill: parseFloat(ctrlKill.value),
+      iterations: parseInt(ctrlRdIterations.value, 10),
+      wavelengthScale: parseFloat(ctrlWavelengthScale.value),
+      smoothIterations: parseInt(ctrlRdSmooth.value, 10),
+    };
+  }
+
+  return {
+    ...STREAMLINES_DEFAULTS,
+    ...shared,
+    turnRadiusFactor: parseFloat(ctrlTurnRadius.value),
+    curviness: parseFloat(ctrlCurviness.value),
+    noiseScale: parseFloat(ctrlNoiseScale.value),
+    hugging: parseFloat(ctrlHugging.value),
+  };
+}
+
+function updateLabels() {
+  valPathWidth.textContent = `${ctrlPathWidth.value} px`;
+  const r = parseFloat(ctrlWallRatio.value);
+  const approx = Math.abs(r - 2 / 3) < 0.02 ? ' (≈2/3)' : '';
+  valWallRatio.textContent = `${r.toFixed(2)}×${approx}`;
+
+  // #1 labels
+  valTurnRadius.textContent = `${parseFloat(ctrlTurnRadius.value).toFixed(2)}× S`;
+  valCurviness.textContent = parseFloat(ctrlCurviness.value).toFixed(2);
+  valNoiseScale.textContent = parseFloat(ctrlNoiseScale.value).toFixed(4);
+  valHugging.textContent = parseFloat(ctrlHugging.value).toFixed(2);
+
+  // #2 labels
+  valRelaxIterations.textContent = ctrlRelaxIterations.value;
+  valParallelism.textContent = parseFloat(ctrlParallelism.value).toFixed(2);
+  valMomentum.textContent = parseFloat(ctrlMomentum.value).toFixed(2);
+  valFlowStrength.textContent = parseFloat(ctrlFlowStrength.value).toFixed(2);
+  valVNoiseScale.textContent = parseFloat(ctrlVNoiseScale.value).toFixed(4);
+  valWinding.textContent = parseFloat(ctrlWinding.value).toFixed(2);
+  valSmoothIterations.textContent = ctrlSmoothIterations.value;
+
+  // #3 labels
+  valGrowthSteps.textContent = ctrlGrowthSteps.value;
+  valStiffness.textContent = parseFloat(ctrlStiffness.value).toFixed(2);
+  valBranchRate.textContent = parseFloat(ctrlBranchRate.value).toFixed(2);
+  valBuckleForce.textContent = parseFloat(ctrlBuckleForce.value).toFixed(2);
+  valSettleSteps.textContent = ctrlSettleSteps.value;
+
+  // #4 labels
+  valFeed.textContent = parseFloat(ctrlFeed.value).toFixed(3);
+  valKill.textContent = parseFloat(ctrlKill.value).toFixed(4);
+  valRdIterations.textContent = ctrlRdIterations.value;
+  valWavelengthScale.textContent = `${parseFloat(ctrlWavelengthScale.value).toFixed(2)}×`;
+  valRdSmooth.textContent = ctrlRdSmooth.value;
+}
+
+function setAlgorithm(algo, shouldRegen = true) {
+  currentAlgo = algo;
+  algoButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.algo === algo);
+  });
+  algoControlGroups.forEach((group) => {
+    group.classList.toggle('hidden', group.dataset.algoControls !== algo);
+  });
+  if (shouldRegen) regenerate({ newSeed: false, animate: false });
+}
+
+function setShape(shapeId) {
+  currentShapeId = shapeId;
+  customEntryTarget = null;
+  customExitTarget = null;
+  setPickMode(null);
+  shapeButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.shape === shapeId);
+  });
+  if (shapeId !== 'custom') {
+    uploadName.textContent = '';
+  }
+  regenerate({ newSeed: false, animate: false });
+}
+
+function setPickMode(mode) {
+  pickMode = mode;
+  btnPickIn.classList.toggle('picking', mode === 'in');
+  btnPickOut.classList.toggle('picking', mode === 'out');
+  svgEl.classList.toggle('pick-cursor', mode !== null);
+}
+
+function stopAnimation() {
+  if (animFrameId != null) {
+    cancelAnimationFrame(animFrameId);
+    animFrameId = null;
+  }
+  btnAnimate.textContent = 'Animate';
+}
+
+function createSVGEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function positionMarkers(maze) {
+  const show = toggleMarkers.checked;
+  markerIn.classList.toggle('hidden', !show);
+  markerOut.classList.toggle('hidden', !show);
+  if (!show || !maze) return;
+
+  const ent = maze.nodes[maze.entranceId];
+  const ext = maze.nodes[maze.exitId];
+
+  if (maze.isRect && !customEntryTarget && !customExitTarget) {
+    // Classic border-hugging markers for standard rectangle
+    markerIn.textContent = 'IN →';
+    markerIn.style.left = '-48px';
+    markerIn.style.right = 'auto';
+    markerIn.style.bottom = 'auto';
+    if (ent) {
+      const pctY = (ent.y / maze.height) * 100;
+      markerIn.style.top = `calc(${pctY.toFixed(2)}% - 10px)`;
+    }
+    if (ext) {
+      if (ext.y >= maze.height - 1) {
+        const pctX = Math.min(98, (ext.x / maze.width) * 100);
+        markerOut.textContent = '↓ OUT';
+        markerOut.style.right = 'auto';
+        markerOut.style.top = 'auto';
+        markerOut.style.bottom = '-28px';
+        markerOut.style.left = `calc(${pctX.toFixed(2)}% - 22px)`;
+      } else {
+        const pctY = Math.min(98, (ext.y / maze.height) * 100);
+        markerOut.textContent = '→ OUT';
+        markerOut.style.left = 'auto';
+        markerOut.style.bottom = 'auto';
+        markerOut.style.right = '-56px';
+        markerOut.style.top = `calc(${pctY.toFixed(2)}% - 10px)`;
+      }
+    }
+    return;
+  }
+
+  // Arbitrary silhouette: place crisp pill markers right outside the IN / OUT openings
+  const shape = getActiveShape();
+  if (ent) {
+    const [nx, ny] = shape.normal(ent.x, ent.y);
+    const px = ent.x + nx * 18;
+    const py = ent.y + ny * 18;
+    markerIn.textContent = 'IN';
+    markerIn.style.right = 'auto';
+    markerIn.style.bottom = 'auto';
+    markerIn.style.left = `calc(${((px / maze.width) * 100).toFixed(2)}% - 14px)`;
+    markerIn.style.top = `calc(${((py / maze.height) * 100).toFixed(2)}% - 10px)`;
+  }
+  if (ext) {
+    const [nx, ny] = shape.normal(ext.x, ext.y);
+    const px = ext.x + nx * 20;
+    const py = ext.y + ny * 20;
+    markerOut.textContent = 'OUT';
+    markerOut.style.right = 'auto';
+    markerOut.style.bottom = 'auto';
+    markerOut.style.left = `calc(${((px / maze.width) * 100).toFixed(2)}% - 18px)`;
+    markerOut.style.top = `calc(${((py / maze.height) * 100).toFixed(2)}% - 10px)`;
+  }
+}
+
+function setDisplayMode(mode) {
+  displayMode = mode;
+  modeButtons.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  if (currentMaze) {
+    renderMaze(currentMaze, { animate: false });
+  }
+}
+
+function getDualWallsForCurrentMaze() {
+  if (!currentMaze) return null;
+  if (!currentDualWalls) {
+    currentDualWalls = buildDualWalls(currentMaze, getActiveShape());
+  }
+  return currentDualWalls;
+}
+
+function renderMaze(maze, { animate = false } = {}) {
+  stopAnimation();
+  if (currentMaze !== maze) {
+    currentMaze = maze;
+    currentDualWalls = null;
+  }
+
+  const {
+    width,
+    height,
+    pathWidth,
+    nodes,
+    branches,
+    solutionNodeIds,
+    stats,
+    isRect = true,
+    outerSVGPath = null,
+    renderOptions = {},
+  } = maze;
+  const subsample = renderOptions.subsample ?? 2;
+  const tension = renderOptions.tension ?? 1 / 6;
+  const bgMode = ctrlBgMode.value;
+  const shapePath = outerSVGPath || `M 0 0 H ${width} V ${height} H 0 Z`;
+
+  svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svgEl.setAttribute('width', width);
+  svgEl.setAttribute('height', height);
+  svgEl.innerHTML = '';
+
+  // Update stats
+  statBranches.textContent = stats.branchCount;
+  statCoverage.textContent = `${stats.coveragePct}%`;
+  statSolution.textContent = `${stats.solutionLength} px`;
+  positionMarkers(maze);
+
+  // =========================================================================
+  // DUAL DISPLAY MODE: Fixed-Width Black Walls, Variable-Width White Paths
+  // =========================================================================
+  if (displayMode === 'dual') {
+    const dual = getDualWallsForCurrentMaze();
+    statTime.textContent = `${stats.elapsedMs + dual.elapsedMs} ms`;
+
+    const defs = createSVGEl('defs');
+    const clip = createSVGEl('clipPath', { id: 'shape-clip' });
+    clip.appendChild(createSVGEl('path', { d: shapePath }));
+    defs.appendChild(clip);
+    svgEl.appendChild(defs);
+
+    // Outer stage background + pure white navigable interior
+    svgEl.appendChild(createSVGEl('rect', {
+      x: 0,
+      y: 0,
+      width,
+      height,
+      fill: bgMode === 'black' ? '#000000' : '#ffffff',
+    }));
+    svgEl.appendChild(createSVGEl('path', {
+      d: shapePath,
+      fill: '#ffffff',
+    }));
+
+    // Internal fixed-width black walls group (clipped cleanly to shape outline)
+    const wallsGroup = createSVGEl('g', {
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': dual.wallWidth,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'clip-path': 'url(#shape-clip)',
+    });
+    svgEl.appendChild(wallsGroup);
+
+    // Crisp fixed-width black outer silhouette border (inner half of 2*wallWidth)
+    svgEl.appendChild(createSVGEl('path', {
+      d: shapePath,
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': dual.wallWidth * 2,
+      'stroke-linejoin': 'round',
+      'clip-path': 'url(#shape-clip)',
+    }));
+
+    // Clean white doorways cutting right through the outer black border at IN & OUT
+    const doorsGroup = createSVGEl('g', {
+      fill: 'none',
+      stroke: '#ffffff',
+      'stroke-width': pathWidth,
+      'stroke-linecap': 'butt',
+      'clip-path': 'url(#shape-clip)',
+    });
+    doorsGroup.appendChild(createSVGEl('line', {
+      x1: dual.entryOpening.x0,
+      y1: dual.entryOpening.y0,
+      x2: dual.entryOpening.x1,
+      y2: dual.entryOpening.y1,
+    }));
+    doorsGroup.appendChild(createSVGEl('line', {
+      x1: dual.exitOpening.x0,
+      y1: dual.exitOpening.y0,
+      x2: dual.exitOpening.x1,
+      y2: dual.exitOpening.y1,
+    }));
+    svgEl.appendChild(doorsGroup);
+
+    const solGroup = createSVGEl('g', { id: 'solution-layer', 'clip-path': 'url(#shape-clip)' });
+    svgEl.appendChild(solGroup);
+
+    function drawDualSolution() {
+      solGroup.innerHTML = '';
+      if (!toggleSolution.checked || !solutionNodeIds || solutionNodeIds.length < 2) return;
+      const pts = solutionNodeIds.map((id) => nodes[id]);
+      const d = pointsToSmoothSVGPath(pts, subsample, tension);
+      solGroup.appendChild(createSVGEl('path', {
+        d,
+        fill: 'none',
+        stroke: '#ff3b30',
+        'stroke-width': Math.max(2, pathWidth * 0.32),
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        opacity: '0.9',
+      }));
+    }
+
+    const validChains = dual.wallChains.filter((c) => c.length >= 2);
+
+    if (!animate) {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < validChains.length; i++) {
+        const d = pointsToSmoothSVGPath(validChains[i], 1, 0.14);
+        frag.appendChild(createSVGEl('path', { d }));
+      }
+      wallsGroup.appendChild(frag);
+      drawDualSolution();
+      return;
+    }
+
+    // 10x slower progressive animation of fixed-width black walls
+    btnAnimate.textContent = 'Stop';
+    const tipDot = createSVGEl('circle', {
+      r: Math.max(3, dual.wallWidth * 1.1),
+      fill: '#ff9f0a',
+      opacity: '0.95',
+      cx: -100,
+      cy: -100,
+    });
+    svgEl.appendChild(tipDot);
+
+    let totalWallLen = 0;
+    for (let i = 0; i < validChains.length; i++) {
+      const ch = validChains[i];
+      for (let j = 1; j < ch.length; j++) {
+        totalWallLen += Math.hypot(ch[j].x - ch[j - 1].x, ch[j].y - ch[j - 1].y);
+      }
+    }
+    const speedPxPerSec = Math.max(100, totalWallLen) / ANIMATION_DURATION_SEC;
+
+    let chainIdx = 0;
+    let activePathEl = null;
+    let activeLen = 0;
+    let activeDrawn = 0;
+    let lastTime = performance.now();
+
+    function openNextWall() {
+      while (chainIdx < validChains.length) {
+        const d = pointsToSmoothSVGPath(validChains[chainIdx++], 1, 0.14);
+        const el = createSVGEl('path', { d });
+        wallsGroup.appendChild(el);
+        const len = el.getTotalLength();
+        if (len > 0.5) {
+          el.setAttribute('stroke-dasharray', `${len}`);
+          el.setAttribute('stroke-dashoffset', `${len}`);
+          activePathEl = el;
+          activeLen = len;
+          activeDrawn = 0;
+          return true;
+        }
+      }
+      activePathEl = null;
+      return false;
+    }
+
+    openNextWall();
+
+    function stepDual(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      let budget = speedPxPerSec * dt;
+
+      while (budget > 0 && activePathEl) {
+        const remaining = activeLen - activeDrawn;
+        if (budget >= remaining) {
+          activePathEl.removeAttribute('stroke-dasharray');
+          activePathEl.removeAttribute('stroke-dashoffset');
+          budget -= remaining;
+          if (!openNextWall()) break;
+        } else {
+          activeDrawn += budget;
+          activePathEl.setAttribute('stroke-dashoffset', `${activeLen - activeDrawn}`);
+          budget = 0;
+        }
+      }
+
+      if (activePathEl) {
+        const pt = activePathEl.getPointAtLength(Math.min(activeLen, activeDrawn));
+        tipDot.setAttribute('cx', pt.x);
+        tipDot.setAttribute('cy', pt.y);
+        animFrameId = requestAnimationFrame(stepDual);
+      } else {
+        tipDot.remove();
+        animFrameId = null;
+        btnAnimate.textContent = 'Animate';
+        drawDualSolution();
+      }
+    }
+
+    animFrameId = requestAnimationFrame(stepDual);
+    return;
+  }
+
+  // =========================================================================
+  // PRIMAL DISPLAY MODE: Fixed-Width White Spaghetti Paths on Black
+  // =========================================================================
+  statTime.textContent = `${stats.elapsedMs} ms`;
+  const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';
+
+  if (useSilhouette) {
+    const defs = createSVGEl('defs');
+    const clip = createSVGEl('clipPath', { id: 'shape-clip' });
+    clip.appendChild(createSVGEl('path', { d: shapePath }));
+    defs.appendChild(clip);
+    svgEl.appendChild(defs);
+
+    svgEl.appendChild(createSVGEl('rect', {
+      x: 0,
+      y: 0,
+      width,
+      height,
+      fill: '#ffffff',
+    }));
+    svgEl.appendChild(createSVGEl('path', {
+      d: shapePath,
+      fill: '#000000',
+    }));
+  } else {
+    svgEl.appendChild(createSVGEl('rect', {
+      x: 0,
+      y: 0,
+      width,
+      height,
+      fill: '#000000',
+    }));
+  }
+
+  const pathGroupAttrs = {
+    fill: 'none',
+    stroke: '#ffffff',
+    'stroke-width': pathWidth,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  };
+  if (useSilhouette) pathGroupAttrs['clip-path'] = 'url(#shape-clip)';
+  const pathsGroup = createSVGEl('g', pathGroupAttrs);
+  svgEl.appendChild(pathsGroup);
+
+  const solGroupAttrs = { id: 'solution-layer' };
+  if (useSilhouette) solGroupAttrs['clip-path'] = 'url(#shape-clip)';
+  const solGroup = createSVGEl('g', solGroupAttrs);
+  svgEl.appendChild(solGroup);
+
+  function drawSolution() {
+    solGroup.innerHTML = '';
+    if (!toggleSolution.checked || !solutionNodeIds || solutionNodeIds.length < 2) return;
+    const pts = solutionNodeIds.map((id) => nodes[id]);
+    const d = pointsToSmoothSVGPath(pts, subsample, tension);
+    solGroup.appendChild(createSVGEl('path', {
+      d,
+      fill: 'none',
+      stroke: '#ff3b30',
+      'stroke-width': Math.max(2, pathWidth * 0.32),
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      opacity: '0.92',
+    }));
+  }
+
+  const validBranches = branches.filter((b) => b.length >= 2);
+
+  if (!animate) {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < validBranches.length; i++) {
+      const pts = validBranches[i].map((id) => nodes[id]);
+      const d = pointsToSmoothSVGPath(pts, subsample, tension);
+      frag.appendChild(createSVGEl('path', { d }));
+    }
+    pathsGroup.appendChild(frag);
+    drawSolution();
+    return;
+  }
+
+  // =========================================================================
+  // 10x Slower Progressive Strand-Growth Animation (~15 seconds total)
+  // =========================================================================
+  btnAnimate.textContent = 'Stop';
+
+  const tipDot = createSVGEl('circle', {
+    r: Math.max(3, pathWidth * 0.45),
+    fill: '#ff9f0a',
+    opacity: '0.95',
+    cx: -100,
+    cy: -100,
+  });
+  svgEl.appendChild(tipDot);
+
+  const totalLen = Math.max(100, stats.totalPathLength || 1000);
+  const speedPxPerSec = totalLen / ANIMATION_DURATION_SEC;
+
+  let branchIdx = 0;
+  let activePathEl = null;
+  let activeLen = 0;
+  let activeDrawn = 0;
+  let lastTime = performance.now();
+
+  function openNextBranch() {
+    while (branchIdx < validBranches.length) {
+      const pts = validBranches[branchIdx++].map((id) => nodes[id]);
+      const d = pointsToSmoothSVGPath(pts, subsample, tension);
+      const el = createSVGEl('path', { d });
+      pathsGroup.appendChild(el);
+      const len = el.getTotalLength();
+      if (len > 0.5) {
+        el.setAttribute('stroke-dasharray', `${len}`);
+        el.setAttribute('stroke-dashoffset', `${len}`);
+        activePathEl = el;
+        activeLen = len;
+        activeDrawn = 0;
+        return true;
+      }
+    }
+    activePathEl = null;
+    return false;
+  }
+
+  openNextBranch();
+
+  function step(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    let budget = speedPxPerSec * dt;
+
+    while (budget > 0 && activePathEl) {
+      const remaining = activeLen - activeDrawn;
+      if (budget >= remaining) {
+        activePathEl.removeAttribute('stroke-dasharray');
+        activePathEl.removeAttribute('stroke-dashoffset');
+        budget -= remaining;
+        if (!openNextBranch()) break;
+      } else {
+        activeDrawn += budget;
+        activePathEl.setAttribute('stroke-dashoffset', `${activeLen - activeDrawn}`);
+        budget = 0;
+      }
+    }
+
+    if (activePathEl) {
+      const pt = activePathEl.getPointAtLength(Math.min(activeLen, activeDrawn));
+      tipDot.setAttribute('cx', pt.x);
+      tipDot.setAttribute('cy', pt.y);
+      animFrameId = requestAnimationFrame(step);
+    } else {
+      tipDot.remove();
+      animFrameId = null;
+      btnAnimate.textContent = 'Animate';
+      drawSolution();
+    }
+  }
+
+  animFrameId = requestAnimationFrame(step);
+}
+
+function generateMazeForAlgo(algo, params) {
+  switch (algo) {
+    case 'voronoi':
+      return generateVoronoiMaze(params);
+    case 'elastic':
+      return generateElasticMaze(params);
+    case 'reaction':
+      return generateReactionMaze(params);
+    case 'streamlines':
+    default:
+      return generateStreamlinesMaze(params);
+  }
+}
+
+function regenerate({ newSeed = false, animate = false } = {}) {
+  if (newSeed) {
+    const s = Math.floor(Math.random() * 999999) + 1;
+    inputSeed.value = s;
+  }
+  updateLabels();
+  const params = readParams();
+  const maze = generateMazeForAlgo(currentAlgo, params);
+  renderMaze(maze, { animate });
+}
+
+// =========================================================================
+// Event Listeners
+// =========================================================================
+algoButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!btn.disabled) setAlgorithm(btn.dataset.algo);
+  });
+});
+
+shapeButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setShape(btn.dataset.shape));
+});
+
+modeButtons.forEach((btn) => {
+  btn.addEventListener('click', () => setDisplayMode(btn.dataset.mode));
+});
+
+inputShapeFile.addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      customImageEl = img;
+      customImageLabel = file.name.replace(/\.[^.]+$/, '');
+      uploadName.textContent = file.name;
+      cachedShape = null;
+      cachedShapeKey = '';
+      setShape('custom');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+  // Allow re-uploading same file if tweaked
+  inputShapeFile.value = '';
+});
+
+btnPickIn.addEventListener('click', () => setPickMode(pickMode === 'in' ? null : 'in'));
+btnPickOut.addEventListener('click', () => setPickMode(pickMode === 'out' ? null : 'out'));
+btnResetPins.addEventListener('click', () => {
+  customEntryTarget = null;
+  customExitTarget = null;
+  setPickMode(null);
+  regenerate({ newSeed: false, animate: false });
+});
+
+svgEl.addEventListener('click', (e) => {
+  if (!pickMode || !currentMaze) return;
+  const rect = svgEl.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * currentMaze.width;
+  const y = ((e.clientY - rect.top) / rect.height) * currentMaze.height;
+  if (pickMode === 'in') {
+    customEntryTarget = { x, y };
+  } else {
+    customExitTarget = { x, y };
+  }
+  setPickMode(null);
+  regenerate({ newSeed: false, animate: false });
+});
+
+btnGenerate.addEventListener('click', () => regenerate({ newSeed: true, animate: false }));
+btnAnimate.addEventListener('click', () => {
+  if (animFrameId != null) {
+    if (currentMaze) renderMaze(currentMaze, { animate: false });
+    return;
+  }
+  if (currentMaze) {
+    renderMaze(currentMaze, { animate: true });
+  } else {
+    regenerate({ newSeed: false, animate: true });
+  }
+});
+btnRegenSeed.addEventListener('click', () => regenerate({ newSeed: false, animate: false }));
+inputSeed.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') regenerate({ newSeed: false, animate: false });
+});
+
+let debounceTimer = null;
+function scheduleRegen() {
+  updateLabels();
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => regenerate({ newSeed: false, animate: false }), 75);
+}
+
+[
+  ctrlPathWidth,
+  ctrlWallRatio,
+  ctrlTurnRadius,
+  ctrlCurviness,
+  ctrlNoiseScale,
+  ctrlHugging,
+  ctrlRelaxIterations,
+  ctrlParallelism,
+  ctrlMomentum,
+  ctrlFlowStrength,
+  ctrlVNoiseScale,
+  ctrlWinding,
+  ctrlSmoothIterations,
+  ctrlGrowthSteps,
+  ctrlStiffness,
+  ctrlBranchRate,
+  ctrlBuckleForce,
+  ctrlSettleSteps,
+  ctrlFeed,
+  ctrlKill,
+  ctrlRdIterations,
+  ctrlWavelengthScale,
+  ctrlRdSmooth,
+].forEach((el) => el.addEventListener('input', scheduleRegen));
+
+ctrlSize.addEventListener('change', () => {
+  customEntryTarget = null;
+  customExitTarget = null;
+  regenerate({ newSeed: false, animate: false });
+});
+
+ctrlBgMode.addEventListener('change', () => {
+  if (currentMaze) renderMaze(currentMaze, { animate: false });
+});
+
+toggleSolution.addEventListener('change', () => {
+  if (currentMaze) renderMaze(currentMaze, { animate: false });
+});
+
+toggleMarkers.addEventListener('change', () => {
+  positionMarkers(currentMaze);
+});
+
+btnDownload.addEventListener('click', () => {
+  if (!currentMaze) return;
+  const svgStr = buildStandaloneSVG(currentMaze, {
+    showSolution: toggleSolution.checked,
+    bgMode: ctrlBgMode.value,
+    displayMode,
+    dualWalls: displayMode === 'dual' ? getDualWallsForCurrentMaze() : null,
+  });
+  const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `spaghetti-maze-${currentAlgo}-${displayMode}-${currentMaze.shapeId || 'rect'}-seed${inputSeed.value}.svg`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+// Initial render (default to #2 Poisson-Disk Voronoi since user liked it best)
+setAlgorithm('voronoi', false);
+updateLabels();
+regenerate({ newSeed: false, animate: false });
