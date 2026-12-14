@@ -523,8 +523,8 @@ export function generateVoronoiMaze(userParams = {}) {
   const hardMinDist = S * 1.01;
 
   // Seed crisp silhouette-hugging contour anchors + pinned entry/exit anchors
-  const entryPin = shape.snapToBoundary(entryTarget.x, entryTarget.y, margin);
-  const exitPin = shape.snapToBoundary(exitTarget.x, exitTarget.y, margin);
+  const entryPin = shape.snapToBoundary(entryTarget.x, entryTarget.y, margin, false);
+  const exitPin = shape.snapToBoundary(exitTarget.x, exitTarget.y, margin, true);
   const anchors = [
     { x: entryPin.x, y: entryPin.y, pinned: true },
     { x: exitPin.x, y: exitPin.y, pinned: true },
@@ -873,10 +873,11 @@ export function generateVoronoiMaze(userParams = {}) {
     }
   }
 
-  // Pick clean exit node near exitTarget (preferring outer-contour nodes with deepest path)
+  // Pick clean exit node near exitTarget (strictly on outer perimeter, never in a hole!)
   const exitCandidates = [];
   for (let i = 1; i < nodes.length; i++) {
     const nd = nodes[i];
+    if (shape.isOuterBoundary && !shape.isOuterBoundary(nd.x, nd.y)) continue;
     const cd = Math.hypot(nd.x - exitTarget.x, nd.y - exitTarget.y);
     const borderDist = Math.max(0, -shape.sdf(nd.x, nd.y) - margin);
     if (cd <= S * 4.5 && borderDist <= S * 1.4) {

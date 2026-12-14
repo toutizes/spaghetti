@@ -413,13 +413,28 @@ function resampleLoop(loop, spacing) {
   return out;
 }
 
+function polygonSignedArea(poly) {
+  let a = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    a += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
+  }
+  return a * 0.5;
+}
+
 /**
  * Build a smooth closed SVG path from a dense polygon (downsampled cleanly).
+ * Optionally enforces winding order: desiredSign > 0 (CW in screen coords) or < 0 (CCW).
  */
-function polygonToSVGPath(poly, step = 1) {
+function polygonToSVGPath(poly, step = 1, desiredSign = 0) {
   if (!poly || poly.length < 3) return '';
-  const closed = [];
+  let closed = [];
   for (let i = 0; i < poly.length; i += step) closed.push(poly[i]);
+  if (desiredSign !== 0) {
+    const area = polygonSignedArea(closed);
+    if ((desiredSign > 0 && area < 0) || (desiredSign < 0 && area > 0)) {
+      closed.reverse();
+    }
+  }
   closed.push(closed[0]);
   return pointsToSmoothSVGPath(closed, 1, 1 / 6) + ' Z';
 }
@@ -476,11 +491,13 @@ export function createRectangleShape(width, height) {
   return {
     id: 'rectangle',
     isRect: true,
+    hasHoles: false,
     width,
     height,
     area: width * height,
     sdf,
     normal,
+    isOuterBoundary: () => true,
     contains: (x, y, inset = 0) => sdf(x, y) <= -inset,
     clampInside(x, y, inset = 0) {
       return {
@@ -510,15 +527,61 @@ export function createRectangleShape(width, height) {
 /**
  * Build a full SDF-backed ShapeField from a binary `insideMask` (Uint8Array of gw * gh)
  * plus optional exact SVG path and entry/exit hint points.
+ * Automatically distinguishes the true outer perimeter from any interior holes!
  */
-function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathOverride = null, entryHint = null, exitHint = null) {
+export function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathOverride = null, entryHint = null, exitHint = null) {
   const cellX = width / (gw - 1);
   const cellY = height / (gh - 1);
   const avgCell = 0.5 * (cellX + cellY);
 
+  // Classify background (insideMask === 0) into TRUE EXTERIOR (reachable from grid border)
+  // vs INTERIOR HOLES (enclosed pockets of 0s).
+  const isExterior = new Uint8Array(gw * gh);
+  const q = new Int32Array(gw * gh);
+  let head = 0, tail = 0;
+
+  const enqueueExt = (idx) => {
+    if (!insideMask[idx] && !isExterior[idx]) {
+      isExterior[idx] = 1;
+      q[tail++] = idx;
+    }
+  };
+  for (let x = 0; x < gw; x++) {
+    enqueueExt(x);
+    enqueueExt((gh - 1) * gw + x);
+  }
+  for (let y = 0; y < gh; y++) {
+    enqueueExt(y * gw);
+    enqueueExt(y * gw + gw - 1);
+  }
+  while (head < tail) {
+    const u = q[head++];
+    const ux = u % gw;
+    const uy = (u - ux) / gw;
+    if (ux > 0) enqueueExt(u - 1);
+    if (ux < gw - 1) enqueueExt(u + 1);
+    if (uy > 0) enqueueExt(u - gw);
+    if (uy < gh - 1) enqueueExt(u + gw);
+  }
+
+  let holeCount = 0;
+  const isHole = new Uint8Array(gw * gh);
+  for (let i = 0; i < gw * gh; i++) {
+    if (!insideMask[i] && !isExterior[i]) {
+      isHole[i] = 1;
+      holeCount++;
+    }
+  }
+  const hasHoles = holeCount > 4;
+
   // Exact Euclidean distance transform inside and outside
   const dOut = computeEDT2D(gw, gh, (i) => insideMask[i] === 1);
   const dIn = computeEDT2D(gw, gh, (i) => insideMask[i] === 0);
+
+  // If the shape has interior holes, also compute distance to true exterior vs holes
+  // so we can tell in O(1) whether any boundary point lies on the outer rim or a hole rim!
+  const dToExt = hasHoles ? computeEDT2D(gw, gh, (i) => isExterior[i] === 1) : null;
+  const dToHole = hasHoles ? computeEDT2D(gw, gh, (i) => isHole[i] === 1) : null;
 
   const sdfGrid = new Float32Array(gw * gh);
   let insideCount = 0;
@@ -532,6 +595,28 @@ function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathO
   }
 
   const area = Math.max(100, insideCount * cellX * cellY);
+
+  function sampleGrid(grid, x, y) {
+    const gx = Math.max(0, Math.min(gw - 1.001, x / cellX));
+    const gy = Math.max(0, Math.min(gh - 1.001, y / cellY));
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    const tx = gx - x0;
+    const ty = gy - y0;
+    const r0 = y0 * gw + x0;
+    const r1 = (y0 + 1) * gw + x0;
+    const a = grid[r0] * (1 - tx) + grid[r0 + 1] * tx;
+    const b = grid[r1] * (1 - tx) + grid[r1 + 1] * tx;
+    return a * (1 - ty) + b * ty;
+  }
+
+  /**
+   * Returns true if (x, y) is closer to the true outer silhouette than to any interior hole.
+   */
+  function isOuterBoundary(x, y) {
+    if (!hasHoles) return true;
+    return sampleGrid(dToExt, x, y) <= sampleGrid(dToHole, x, y);
+  }
 
   function sdf(x, y) {
     const gx = x / cellX;
@@ -589,16 +674,20 @@ function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathO
     return out;
   }
 
-  // Build crisp SVG silhouette path (either exact vector override or marching-squares contour)
+  // Build crisp SVG silhouette path (outer perimeter CW + interior holes CCW, rendered with evenodd)
   let outerSVGPath = outerSVGPathOverride;
   if (!outerSVGPath) {
     const outerLoops = extractContours(sdfGrid, gw, gh, cellX, cellY, 0);
     outerSVGPath = outerLoops
-      .map((loop) => polygonToSVGPath(resampleLoop(loop, Math.max(4, avgCell * 2.2)), 1))
+      .map((loop, idx) => {
+        const resampled = resampleLoop(loop, Math.max(4, avgCell * 2.2));
+        // Largest loop (idx 0) is the outer perimeter (+1); secondary loops are holes (-1)
+        return polygonToSVGPath(resampled, 1, idx === 0 ? 1 : -1);
+      })
       .join(' ');
   }
 
-  // Determine default top-left-ish entry and bottom-right-ish exit on the outer contour
+  // Determine default top-left-ish entry and bottom-right-ish exit on the outer perimeter
   const outerPts = sampleContour(0, Math.max(8, avgCell * 3));
   let defaultEntryTarget = { x: width * 0.2, y: height * 0.2 };
   let defaultExitTarget = { x: width * 0.8, y: height * 0.8 };
@@ -613,6 +702,7 @@ function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathO
     let bestOut = outerPts[0], bestOutD = Infinity;
     for (let i = 0; i < outerPts.length; i++) {
       const p = outerPts[i];
+      if (!isOuterBoundary(p.x, p.y)) continue; // Default corners always sit on outer perimeter
       const di = Math.hypot(p.x - ex, p.y - ey);
       if (di < bestInD) { bestInD = di; bestIn = p; }
       const do_ = Math.hypot(p.x - ox, p.y - oy);
@@ -625,26 +715,29 @@ function buildShapeFromMask(id, width, height, gw, gh, insideMask, outerSVGPathO
   return {
     id,
     isRect: false,
+    hasHoles,
     width,
     height,
     area,
     sdf,
     normal,
+    isOuterBoundary,
     contains: (x, y, inset = 0) => sdf(x, y) <= -inset,
     clampInside,
     sampleContour,
     outerSVGPath,
     defaultEntryTarget,
     defaultExitTarget,
-    snapToBoundary(x, y, inset = 0) {
+    snapToBoundary(x, y, inset = 0, outerOnly = false) {
       const pts = sampleContour(inset, Math.max(6, avgCell * 2.5));
       if (pts.length === 0) return clampInside(x, y, inset);
-      let best = pts[0], bestD = Infinity;
+      let best = null, bestD = Infinity;
       for (let i = 0; i < pts.length; i++) {
+        if (outerOnly && !isOuterBoundary(pts[i].x, pts[i].y)) continue;
         const d = (pts[i].x - x) ** 2 + (pts[i].y - y) ** 2;
         if (d < bestD) { bestD = d; best = pts[i]; }
       }
-      return { x: best.x, y: best.y };
+      return best ? { x: best.x, y: best.y } : { x: pts[0].x, y: pts[0].y };
     },
   };
 }
@@ -737,80 +830,194 @@ export function createShapeFromImage(imgElement, width, height, label = 'custom'
   const gw = Math.max(64, Math.round(width * scale));
   const gh = Math.max(64, Math.round(height * scale));
 
+  const imgW = imgElement.naturalWidth || imgElement.width || 100;
+  const imgH = imgElement.naturalHeight || imgElement.height || 100;
+
   const canvas = document.createElement('canvas');
   canvas.width = gw;
   canvas.height = gh;
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, gw, gh);
 
-  // Fit uploaded image cleanly into grid with a small border padding
-  const pad = Math.round(Math.min(gw, gh) * 0.05);
-  const availW = gw - 2 * pad;
-  const availH = gh - 2 * pad;
-  const imgW = imgElement.naturalWidth || imgElement.width || 100;
-  const imgH = imgElement.naturalHeight || imgElement.height || 100;
-  const fit = Math.min(availW / imgW, availH / imgH);
-  const dw = imgW * fit;
-  const dh = imgH * fit;
-  const ox = (gw - dw) * 0.5;
-  const oy = (gh - dh) * 0.5;
+  // Helper: extract largest 4-connected foreground component + its pixel bounding box
+  function keepLargestComponent(mask) {
+    const comp = new Int32Array(gw * gh).fill(-1);
+    let bestCid = -1;
+    let bestSize = 0;
+    let nextCid = 0;
+    const q = new Int32Array(gw * gh);
 
-  ctx.drawImage(imgElement, ox, oy, dw, dh);
-  const { data } = ctx.getImageData(0, 0, gw, gh);
-
-  // Determine whether alpha channel defines the silhouette (transparent PNG / SVG)
-  let opaqueCount = 0;
-  let transparentCount = 0;
-  for (let i = 0; i < gw * gh; i++) {
-    if (data[i * 4 + 3] > 128) opaqueCount++;
-    else transparentCount++;
-  }
-
-  const mask = new Uint8Array(gw * gh);
-  const useAlpha = transparentCount > gw * gh * 0.12 && opaqueCount > gw * gh * 0.04;
-
-  if (useAlpha) {
-    for (let y = 1; y < gh - 1; y++) {
-      const row = y * gw;
-      for (let x = 1; x < gw - 1; x++) {
-        const idx = row + x;
-        if (data[idx * 4 + 3] > 128) mask[idx] = 1;
+    for (let i = 0; i < gw * gh; i++) {
+      if (!mask[i] || comp[i] !== -1) continue;
+      const cid = nextCid++;
+      let head = 0, tail = 0;
+      q[tail++] = i;
+      comp[i] = cid;
+      while (head < tail) {
+        const u = q[head++];
+        const ux = u % gw;
+        const uy = (u - ux) / gw;
+        if (ux > 1 && mask[u - 1] && comp[u - 1] === -1) { comp[u - 1] = cid; q[tail++] = u - 1; }
+        if (ux < gw - 2 && mask[u + 1] && comp[u + 1] === -1) { comp[u + 1] = cid; q[tail++] = u + 1; }
+        if (uy > 1 && mask[u - gw] && comp[u - gw] === -1) { comp[u - gw] = cid; q[tail++] = u - gw; }
+        if (uy < gh - 2 && mask[u + gw] && comp[u + gw] === -1) { comp[u + gw] = cid; q[tail++] = u + gw; }
+      }
+      if (tail > bestSize) {
+        bestSize = tail;
+        bestCid = cid;
       }
     }
-  } else {
-    // Opaque image: inspect border average luminance to distinguish background vs foreground
+
+    let minX = gw, maxX = -1, minY = gh, maxY = -1;
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw;
+      for (let x = 0; x < gw; x++) {
+        const idx = row + x;
+        if (mask[idx]) {
+          if (comp[idx] === bestCid) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          } else {
+            mask[idx] = 0;
+          }
+        }
+      }
+    }
+    return { bestSize, minX, maxX, minY, maxY };
+  }
+
+  // =========================================================================
+  // PASS 1: Detect transparency / polarity & locate the main shape's tight bbox
+  // =========================================================================
+  ctx.clearRect(0, 0, gw, gh);
+  const pad1 = 4;
+  const fit1 = Math.min((gw - 2 * pad1) / imgW, (gh - 2 * pad1) / imgH);
+  const dw1 = imgW * fit1;
+  const dh1 = imgH * fit1;
+  const ox1 = (gw - dw1) * 0.5;
+  const oy1 = (gh - dh1) * 0.5;
+
+  ctx.drawImage(imgElement, ox1, oy1, dw1, dh1);
+  const data1 = ctx.getImageData(0, 0, gw, gh).data;
+
+  const ix0 = Math.max(1, Math.ceil(ox1));
+  const iy0 = Math.max(1, Math.ceil(oy1));
+  const ix1 = Math.min(gw - 2, Math.floor(ox1 + dw1) - 1);
+  const iy1 = Math.min(gh - 2, Math.floor(oy1 + dh1) - 1);
+  const imgArea = Math.max(1, (ix1 - ix0 + 1) * (iy1 - iy0 + 1));
+
+  let opaqueInside = 0;
+  let transparentInside = 0;
+  for (let y = iy0; y <= iy1; y++) {
+    const row = y * gw;
+    for (let x = ix0; x <= ix1; x++) {
+      if (data1[(row + x) * 4 + 3] > 128) opaqueInside++;
+      else transparentInside++;
+    }
+  }
+
+  const useAlpha = transparentInside > imgArea * 0.08 && opaqueInside > imgArea * 0.04;
+  let bgIsLight = true;
+  let midThresh = 128;
+
+  if (!useAlpha) {
     let borderLum = 0;
     let borderSamples = 0;
-    for (let x = 0; x < gw; x++) {
-      for (const y of [Math.max(1, Math.floor(oy) + 1), Math.min(gh - 2, Math.floor(oy + dh) - 1)]) {
-        const off = (y * gw + x) * 4;
-        borderLum += 0.299 * data[off] + 0.587 * data[off + 1] + 0.114 * data[off + 2];
-        borderSamples++;
-      }
-    }
-    const bgIsLight = (borderLum / Math.max(1, borderSamples)) > 128;
+    let minLum = 255;
+    let maxLum = 0;
 
-    for (let y = 1; y < gh - 1; y++) {
+    const sampleBorder = (x, y) => {
+      const off = (y * gw + x) * 4;
+      if (data1[off + 3] <= 128) return;
+      borderLum += 0.299 * data1[off] + 0.587 * data1[off + 1] + 0.114 * data1[off + 2];
+      borderSamples++;
+    };
+    for (let x = ix0; x <= ix1; x++) { sampleBorder(x, iy0); sampleBorder(x, iy1); }
+    for (let y = iy0; y <= iy1; y++) { sampleBorder(ix0, y); sampleBorder(ix1, y); }
+
+    for (let y = iy0; y <= iy1; y++) {
       const row = y * gw;
-      for (let x = 1; x < gw - 1; x++) {
-        const idx = row + x;
-        const off = idx * 4;
-        if (data[off + 3] <= 128) continue;
-        const lum = 0.299 * data[off] + 0.587 * data[off + 1] + 0.114 * data[off + 2];
-        const isFg = bgIsLight ? lum < 140 : lum > 115;
-        if (isFg) mask[idx] = 1;
+      for (let x = ix0; x <= ix1; x++) {
+        const off = (row + x) * 4;
+        if (data1[off + 3] <= 128) continue;
+        const lum = 0.299 * data1[off] + 0.587 * data1[off + 1] + 0.114 * data1[off + 2];
+        if (lum < minLum) minLum = lum;
+        if (lum > maxLum) maxLum = lum;
       }
     }
+    bgIsLight = (borderLum / Math.max(1, borderSamples)) > 128;
+    midThresh = 0.5 * (minLum + maxLum);
   }
 
-  // Verify non-empty mask
-  let count = 0;
-  for (let i = 0; i < mask.length; i++) count += mask[i];
-  if (count < 40) {
+  function buildMaskFromPixels(data, x0, y0, x1, y1) {
+    const m = new Uint8Array(gw * gh);
+    if (useAlpha) {
+      for (let y = y0; y <= y1; y++) {
+        const row = y * gw;
+        for (let x = x0; x <= x1; x++) {
+          const idx = row + x;
+          if (data[idx * 4 + 3] > 128) m[idx] = 1;
+        }
+      }
+    } else {
+      for (let y = y0; y <= y1; y++) {
+        const row = y * gw;
+        for (let x = x0; x <= x1; x++) {
+          const idx = row + x;
+          const off = idx * 4;
+          if (data[off + 3] <= 128) continue;
+          const lum = 0.299 * data[off] + 0.587 * data[off + 1] + 0.114 * data[off + 2];
+          if (bgIsLight ? lum < midThresh : lum > midThresh) m[idx] = 1;
+        }
+      }
+    }
+    return m;
+  }
+
+  const mask1 = buildMaskFromPixels(data1, ix0, iy0, ix1, iy1);
+  const comp1 = keepLargestComponent(mask1);
+  if (comp1.bestSize < 40) {
     return createRectangleShape(width, height);
   }
 
-  return buildShapeFromMask(label, width, height, gw, gh, mask, null, null, null);
+  // =========================================================================
+  // PASS 2: Crop tightly to the main shape's bounding box in source-image coords
+  //         and re-render at full canvas resolution (preserving aspect ratio!)
+  // =========================================================================
+  const srcX = Math.max(0, ((comp1.minX - 1) - ox1) / fit1);
+  const srcY = Math.max(0, ((comp1.minY - 1) - oy1) / fit1);
+  const srcX2 = Math.min(imgW, ((comp1.maxX + 2) - ox1) / fit1);
+  const srcY2 = Math.min(imgH, ((comp1.maxY + 2) - oy1) / fit1);
+  const srcW = Math.max(1, srcX2 - srcX);
+  const srcH = Math.max(1, srcY2 - srcY);
+
+  // Fill canvas boldly (~87% of canvas, leaving clean breathing room for IN/OUT badges)
+  const pad2 = Math.max(4, Math.round(Math.min(gw, gh) * 0.065));
+  const availW2 = gw - 2 * pad2;
+  const availH2 = gh - 2 * pad2;
+  const fit2 = Math.min(availW2 / srcW, availH2 / srcH);
+  const dw2 = srcW * fit2;
+  const dh2 = srcH * fit2;
+  const ox2 = (gw - dw2) * 0.5;
+  const oy2 = (gh - dh2) * 0.5;
+
+  ctx.clearRect(0, 0, gw, gh);
+  ctx.drawImage(imgElement, srcX, srcY, srcW, srcH, ox2, oy2, dw2, dh2);
+  const data2 = ctx.getImageData(0, 0, gw, gh).data;
+
+  const jx0 = Math.max(1, Math.floor(ox2));
+  const jy0 = Math.max(1, Math.floor(oy2));
+  const jx1 = Math.min(gw - 2, Math.ceil(ox2 + dw2) - 1);
+  const jy1 = Math.min(gh - 2, Math.ceil(oy2 + dh2) - 1);
+
+  const mask2 = buildMaskFromPixels(data2, jx0, jy0, jx1, jy1);
+  const comp2 = keepLargestComponent(mask2);
+  if (comp2.bestSize < 40) {
+    return buildShapeFromMask(label, width, height, gw, gh, mask1, null, null, null);
+  }
+
+  return buildShapeFromMask(label, width, height, gw, gh, mask2, null, null, null);
 }
 
 /**

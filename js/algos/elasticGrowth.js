@@ -107,9 +107,10 @@ export function generateElasticMaze(userParams = {}) {
   // =========================================================================
   // STEP 1: Seed Initial Sinuous Interior Spine (Entry -> Exit) + Seed Arms
   // =========================================================================
-  const entryPin = shape.snapToBoundary(entryTarget.x, entryTarget.y, margin);
-  const exitPin = shape.snapToBoundary(exitTarget.x, exitTarget.y, margin);
+  const entryPin = shape.snapToBoundary(entryTarget.x, entryTarget.y, margin, false);
+  const exitPin = shape.snapToBoundary(exitTarget.x, exitTarget.y, margin, true);
 
+  const pinExit = !params.freeExit;
   const spineIds = [];
   if (shape.isRect && !params.entryTarget && !params.exitTarget) {
     const startX = entryPin.x, startY = entryPin.y;
@@ -132,7 +133,7 @@ export function generateElasticMaze(userParams = {}) {
         startY + (endY - startY) * t + perpY * (offset + jitter),
         margin
       );
-      const id = addVertex(c.x, c.y, i === 0 || i === spineCount);
+      const id = addVertex(c.x, c.y, i === 0 || (pinExit && i === spineCount));
       spineIds.push(id);
       if (i > 0) link(spineIds[i - 1], id);
     }
@@ -155,7 +156,7 @@ export function generateElasticMaze(userParams = {}) {
       const px = rawPath[scan].x + (rawPath[scan + 1].x - rawPath[scan].x) * frac;
       const py = rawPath[scan].y + (rawPath[scan + 1].y - rawPath[scan].y) * frac;
       const c = shape.clampInside(px, py, margin);
-      const id = addVertex(c.x, c.y, i === 0 || i === segs);
+      const id = addVertex(c.x, c.y, i === 0 || (pinExit && i === segs));
       spineIds.push(id);
       if (i > 0) link(spineIds[i - 1], id);
     }

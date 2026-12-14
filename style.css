@@ -134,6 +134,20 @@ html, body {
   gap: 6px;
 }
 
+.action-row.two-col {
+  grid-template-columns: 1fr 1fr;
+}
+
+.btn.accent-share {
+  background: #223047;
+  border-color: #3a5278;
+  color: #e8f1ff;
+}
+
+.btn.accent-share:hover {
+  background: #2c3f5e;
+}
+
 .btn {
   padding: 8px 10px;
   border-radius: 7px;
@@ -382,12 +396,46 @@ select {
 }
 
 .stage {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 28px 42px;
   overflow: auto;
   background: radial-gradient(circle at 50% 45%, #1d2129 0%, #0d0f13 100%);
+}
+
+.share-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 24px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(24, 27, 33, 0.96);
+  border: 1px solid #3a4252;
+  border-radius: 10px;
+  padding: 10px 14px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.share-toast.hidden {
+  display: none;
+}
+
+.share-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.share-toast a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 .svg-frame {
@@ -416,21 +464,24 @@ select {
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #ffffff;
-  background: rgba(24, 27, 33, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 4px;
-  padding: 2px 6px;
+  border-radius: 5px;
+  padding: 3px 7px;
   pointer-events: none;
   white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
 }
 
 .marker-in {
-  left: -48px;
+  background: #16a34a;
+  border: 1px solid #22c55e;
+  left: -58px;
   top: 6px;
 }
 
 .marker-out {
-  right: -56px;
+  background: #dc2626;
+  border: 1px solid #ef4444;
+  right: -66px;
   bottom: 6px;
 }
 

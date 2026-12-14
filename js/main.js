@@ -5,6 +5,8 @@ import { generateReactionMaze, REACTION_DEFAULTS } from './algos/reactionDiffusi
 import { createBuiltinShape, createShapeFromImage } from './shapes.js';
 import { buildDualWalls } from './dualWalls.js';
 import { buildAdaptiveRibbons } from './adaptivePath.js';
+import { applyExitPlacement } from './exitOptimizer.js';
+import { buildMazePDF } from './pdfExport.js';
 import { pointsToSmoothSVGPath, buildStandaloneSVG } from './svgUtils.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -22,12 +24,16 @@ const uploadName = document.getElementById('upload-name');
 const btnPickIn = document.getElementById('btn-pick-in');
 const btnPickOut = document.getElementById('btn-pick-out');
 const btnResetPins = document.getElementById('btn-reset-pins');
+const ctrlExitMode = document.getElementById('ctrl-exitMode');
 
 const btnGenerate = document.getElementById('btn-generate');
 const btnAnimate = document.getElementById('btn-animate');
 const btnDownload = document.getElementById('btn-download');
+const btnSharePdf = document.getElementById('btn-share-pdf');
 const btnRegenSeed = document.getElementById('btn-regen-seed');
 const inputSeed = document.getElementById('input-seed');
+
+const togglePdfSolution = document.getElementById('toggle-pdf-solution');
 
 // Shared controls
 const ctrlPathWidth = document.getElementById('ctrl-pathWidth');
@@ -105,7 +111,9 @@ const markerOut = document.getElementById('marker-out');
 const statBranches = document.getElementById('stat-branches');
 const statCoverage = document.getElementById('stat-coverage');
 const statSolution = document.getElementById('stat-solution');
+const statForks = document.getElementById('stat-forks');
 const statTime = document.getElementById('stat-time');
+const statScore = document.getElementById('stat-score');
 
 // State
 let currentAlgo = 'voronoi'; // Start on #2 (user's favorite!)
@@ -120,6 +128,7 @@ let customEntryTarget = null;
 let customExitTarget = null;
 let pickMode = null; // 'in' | 'out' | null
 
+let baseMaze = null; // Raw generated maze before post-generation exit placement
 let currentMaze = null;
 let currentDualWalls = null;
 let currentAdaptiveRibbons = null;
@@ -177,6 +186,7 @@ function readParams() {
     return {
       ...ELASTIC_DEFAULTS,
       ...shared,
+      freeExit: ctrlExitMode.value !== 'corner',
       growthSteps: parseInt(ctrlGrowthSteps.value, 10),
       stiffness: parseFloat(ctrlStiffness.value),
       branchRate: parseFloat(ctrlBranchRate.value),
@@ -304,58 +314,80 @@ function positionMarkers(maze) {
   const ent = maze.nodes[maze.entranceId];
   const ext = maze.nodes[maze.exitId];
 
-  if (maze.isRect && !customEntryTarget && !customExitTarget) {
+  if (maze.isRect && !customEntryTarget && !customExitTarget && maze.exitMode === 'corner') {
     // Classic border-hugging markers for standard rectangle
     markerIn.textContent = 'IN →';
-    markerIn.style.left = '-48px';
+    markerIn.style.transform = 'none';
+    markerIn.style.left = '-58px';
     markerIn.style.right = 'auto';
     markerIn.style.bottom = 'auto';
     if (ent) {
       const pctY = (ent.y / maze.height) * 100;
-      markerIn.style.top = `calc(${pctY.toFixed(2)}% - 10px)`;
+      markerIn.style.top = `calc(${pctY.toFixed(2)}% - 11px)`;
     }
     if (ext) {
+      markerOut.style.transform = 'none';
       if (ext.y >= maze.height - 1) {
         const pctX = Math.min(98, (ext.x / maze.width) * 100);
         markerOut.textContent = '↓ OUT';
         markerOut.style.right = 'auto';
         markerOut.style.top = 'auto';
-        markerOut.style.bottom = '-28px';
-        markerOut.style.left = `calc(${pctX.toFixed(2)}% - 22px)`;
+        markerOut.style.bottom = '-34px';
+        markerOut.style.left = `calc(${pctX.toFixed(2)}% - 24px)`;
       } else {
         const pctY = Math.min(98, (ext.y / maze.height) * 100);
         markerOut.textContent = '→ OUT';
         markerOut.style.left = 'auto';
         markerOut.style.bottom = 'auto';
-        markerOut.style.right = '-56px';
-        markerOut.style.top = `calc(${pctY.toFixed(2)}% - 10px)`;
+        markerOut.style.right = '-66px';
+        markerOut.style.top = `calc(${pctY.toFixed(2)}% - 11px)`;
       }
     }
     return;
   }
 
-  // Arbitrary silhouette: place crisp pill markers right outside the IN / OUT openings
+  // Arbitrary silhouette (or tricky-mode border openings):
+  // Push colored pill markers cleanly outward along the doorway vector so they never overlap spiky edges
   const shape = getActiveShape();
-  if (ent) {
-    const [nx, ny] = shape.normal(ent.x, ent.y);
-    const px = ent.x + nx * 18;
-    const py = ent.y + ny * 18;
-    markerIn.textContent = 'IN';
-    markerIn.style.right = 'auto';
-    markerIn.style.bottom = 'auto';
-    markerIn.style.left = `calc(${((px / maze.width) * 100).toFixed(2)}% - 14px)`;
-    markerIn.style.top = `calc(${((py / maze.height) * 100).toFixed(2)}% - 10px)`;
-  }
-  if (ext) {
-    const [nx, ny] = shape.normal(ext.x, ext.y);
-    const px = ext.x + nx * 20;
-    const py = ext.y + ny * 20;
-    markerOut.textContent = 'OUT';
-    markerOut.style.right = 'auto';
-    markerOut.style.bottom = 'auto';
-    markerOut.style.left = `calc(${((px / maze.width) * 100).toFixed(2)}% - 18px)`;
-    markerOut.style.top = `calc(${((py / maze.height) * 100).toFixed(2)}% - 10px)`;
-  }
+  const placePill = (el, endNodeId, label) => {
+    const endN = maze.nodes[endNodeId];
+    if (!endN) return;
+    const adjId = endN.parent != null ? endN.parent : endN.children[0];
+    const inN = maze.nodes[adjId] || endN;
+
+    // Combine doorway direction with outward SDF normal for smooth non-jittery placement
+    const dx = endN.x - inN.x;
+    const dy = endN.y - inN.y;
+    const dlen = Math.hypot(dx, dy) || 1;
+    const [snx, sny] = shape.normal(endN.x, endN.y);
+    let ux = dx / dlen + snx * 0.5;
+    let uy = dy / dlen + sny * 0.5;
+    const ulen = Math.hypot(ux, uy) || 1;
+    ux /= ulen;
+    uy /= ulen;
+
+    // Push further out (36 px in SVG coords); if inside an interior hole, stop if approaching opposite rim
+    let push = 36;
+    if (shape.hasHoles && !shape.isOuterBoundary(inN.x, inN.y)) {
+      push = 20;
+      for (let d = 12; d <= 34; d += 3) {
+        if (shape.sdf(endN.x + ux * d, endN.y + uy * d) > 6) push = d;
+        else break;
+      }
+    }
+
+    const px = endN.x + ux * push;
+    const py = endN.y + uy * push;
+    el.textContent = label;
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+    el.style.left = `${((px / maze.width) * 100).toFixed(2)}%`;
+    el.style.top = `${((py / maze.height) * 100).toFixed(2)}%`;
+    el.style.transform = 'translate(-50%, -50%)';
+  };
+
+  placePill(markerIn, maze.entranceId, 'IN');
+  placePill(markerOut, maze.exitId, 'OUT');
 }
 
 function setDisplayMode(mode) {
@@ -424,6 +456,8 @@ function renderMaze(maze, { animate = false } = {}) {
   statBranches.textContent = stats.branchCount;
   statCoverage.textContent = `${stats.coveragePct}%`;
   statSolution.textContent = `${stats.solutionLength} px`;
+  statForks.textContent = stats.decisionForks != null ? `${stats.decisionForks}` : '—';
+  statScore.textContent = stats.trapScore != null ? `${stats.trapScore}` : '—';
   positionMarkers(maze);
 
   // =========================================================================
@@ -435,11 +469,11 @@ function renderMaze(maze, { animate = false } = {}) {
 
     const defs = createSVGEl('defs');
     const clip = createSVGEl('clipPath', { id: 'shape-clip' });
-    clip.appendChild(createSVGEl('path', { d: shapePath }));
+    clip.appendChild(createSVGEl('path', { d: shapePath, 'clip-rule': 'evenodd' }));
     defs.appendChild(clip);
     svgEl.appendChild(defs);
 
-    // Outer stage background + pure white navigable interior
+    // Outer stage background + pure white navigable interior (holes filled with background color!)
     svgEl.appendChild(createSVGEl('rect', {
       x: 0,
       y: 0,
@@ -450,6 +484,7 @@ function renderMaze(maze, { animate = false } = {}) {
     svgEl.appendChild(createSVGEl('path', {
       d: shapePath,
       fill: '#ffffff',
+      'fill-rule': 'evenodd',
     }));
 
     // Internal fixed-width black walls group (clipped cleanly to shape outline)
@@ -623,7 +658,7 @@ function renderMaze(maze, { animate = false } = {}) {
   if (useSilhouette) {
     const defs = createSVGEl('defs');
     const clip = createSVGEl('clipPath', { id: 'shape-clip' });
-    clip.appendChild(createSVGEl('path', { d: shapePath }));
+    clip.appendChild(createSVGEl('path', { d: shapePath, 'clip-rule': 'evenodd' }));
     defs.appendChild(clip);
     svgEl.appendChild(defs);
 
@@ -637,6 +672,7 @@ function renderMaze(maze, { animate = false } = {}) {
     svgEl.appendChild(createSVGEl('path', {
       d: shapePath,
       fill: '#000000',
+      'fill-rule': 'evenodd',
     }));
   } else {
     svgEl.appendChild(createSVGEl('rect', {
@@ -828,8 +864,19 @@ function regenerate({ newSeed = false, animate = false } = {}) {
   }
   updateLabels();
   const params = readParams();
-  const maze = generateMazeForAlgo(currentAlgo, params);
+  baseMaze = generateMazeForAlgo(currentAlgo, params);
+  const maze = applyExitPlacement(baseMaze, params.shape, { exitMode: ctrlExitMode.value });
   renderMaze(maze, { animate });
+}
+
+function reapplyExitMode() {
+  if (!baseMaze || currentAlgo === 'elastic') {
+    // Elastic uses freeExit during growth, so regenerate cleanly
+    regenerate({ newSeed: false, animate: false });
+    return;
+  }
+  const maze = applyExitPlacement(baseMaze, getActiveShape(), { exitMode: ctrlExitMode.value });
+  renderMaze(maze, { animate: false });
 }
 
 // =========================================================================
@@ -886,11 +933,23 @@ svgEl.addEventListener('click', (e) => {
   const y = ((e.clientY - rect.top) / rect.height) * currentMaze.height;
   if (pickMode === 'in') {
     customEntryTarget = { x, y };
+    if (ctrlExitMode.value === 'tricky-pair') {
+      ctrlExitMode.value = 'tricky-far';
+    }
   } else {
     customExitTarget = { x, y };
+    ctrlExitMode.value = 'corner';
   }
   setPickMode(null);
   regenerate({ newSeed: false, animate: false });
+});
+
+ctrlExitMode.addEventListener('change', () => {
+  if (ctrlExitMode.value !== 'corner') {
+    customExitTarget = null;
+    if (ctrlExitMode.value === 'tricky-pair') customEntryTarget = null;
+  }
+  reapplyExitMode();
 });
 
 btnGenerate.addEventListener('click', () => regenerate({ newSeed: true, animate: false }));
@@ -972,6 +1031,57 @@ toggleSolution.addEventListener('change', () => {
 
 toggleMarkers.addEventListener('change', () => {
   positionMarkers(currentMaze);
+});
+
+let lastPdfUrl = null;
+
+btnSharePdf.addEventListener('click', async () => {
+  if (!currentMaze) return;
+
+  // Open tab synchronously inside the click gesture so popup blockers never block it
+  const pdfTab = window.open('about:blank', '_blank');
+
+  const shape = getActiveShape();
+  const algoNames = {
+    streamlines: 'Branching Streamlines',
+    voronoi: 'Poisson-Disk Voronoi',
+    elastic: 'Elastic Curve Packing',
+    reaction: 'Reaction-Diffusion',
+  };
+
+  try {
+    const pdfBytes = await buildMazePDF(currentMaze, shape, {
+      displayMode,
+      bgMode: ctrlBgMode.value,
+      dualWalls: displayMode === 'dual' ? getDualWallsForCurrentMaze() : null,
+      adaptiveRibbons: displayMode === 'adaptive' ? getAdaptiveRibbonsForCurrentMaze() : null,
+      includeSolutionPage: togglePdfSolution.checked,
+      showMarkers: toggleMarkers.checked,
+      seed: inputSeed.value,
+      algoLabel: algoNames[currentAlgo] || currentAlgo,
+    });
+
+    const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+    const pdfUrl = URL.createObjectURL(pdfBlob);
+    if (lastPdfUrl) URL.revokeObjectURL(lastPdfUrl);
+    lastPdfUrl = pdfUrl;
+
+    if (pdfTab && !pdfTab.closed) {
+      pdfTab.location.href = pdfUrl;
+    } else {
+      // Fallback if browser blocked popups entirely
+      const a = document.createElement('a');
+      a.href = pdfUrl;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  } catch (err) {
+    if (pdfTab && !pdfTab.closed) pdfTab.close();
+    console.error('PDF generation failed:', err);
+  }
 });
 
 btnDownload.addEventListener('click', () => {

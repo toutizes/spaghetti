@@ -51,6 +51,17 @@
           <input id="input-shape-file" type="file" accept=".svg,image/*" class="hidden-file" />
           <span class="upload-name" id="upload-name"></span>
         </div>
+        <div class="control">
+          <div class="control-head">
+            <label for="ctrl-exitMode">Exit Placement</label>
+          </div>
+          <select id="ctrl-exitMode">
+            <option value="corner">Corner / Pinned (Default)</option>
+            <option value="tricky-far" selected>Tricky — Far Side</option>
+            <option value="tricky-any">Tricky — Anywhere</option>
+            <option value="tricky-pair">Tricky Pair (Auto IN + OUT)</option>
+          </select>
+        </div>
         <div class="pick-row">
           <button id="btn-pick-in" class="btn small" title="Click outline to place entrance">Place IN</button>
           <button id="btn-pick-out" class="btn small" title="Click outline to place exit">Place OUT</button>
@@ -59,10 +70,13 @@
       </section>
 
       <section class="panel">
-        <div class="action-row">
+        <div class="action-row two-col">
           <button id="btn-generate" class="btn primary">New Maze</button>
           <button id="btn-animate" class="btn">Animate</button>
+        </div>
+        <div class="action-row two-col">
           <button id="btn-download" class="btn">SVG ↓</button>
+          <button id="btn-share-pdf" class="btn accent-share">Open PDF ↗</button>
         </div>
         <div class="seed-row">
           <label for="input-seed">Seed</label>
@@ -328,6 +342,10 @@
           <input id="toggle-markers" type="checkbox" checked />
           <span>Show entry / exit markers</span>
         </label>
+        <label class="checkbox-row">
+          <input id="toggle-pdf-solution" type="checkbox" checked />
+          <span>Include solution on PDF page 2</span>
+        </label>
       </section>
 
       <section class="panel stats-panel">
@@ -336,7 +354,9 @@
           <div><dt>Branches</dt><dd id="stat-branches">—</dd></div>
           <div><dt>Packing</dt><dd id="stat-coverage">—</dd></div>
           <div><dt>Solution</dt><dd id="stat-solution">—</dd></div>
+          <div><dt>Tricky Forks</dt><dd id="stat-forks">—</dd></div>
           <div><dt>Time</dt><dd id="stat-time">—</dd></div>
+          <div><dt>Trap Score</dt><dd id="stat-score">—</dd></div>
         </dl>
       </section>
     </aside>

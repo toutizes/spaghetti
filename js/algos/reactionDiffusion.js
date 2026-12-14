@@ -978,6 +978,7 @@ export function generateReactionMaze(userParams = {}) {
   const exitCandidates = [];
   for (let i = 1; i < rNodes.length; i++) {
     const nd = rNodes[i];
+    if (shape.isOuterBoundary && !shape.isOuterBoundary(nd.x, nd.y)) continue;
     const cd = Math.hypot(nd.x - exitTarget.x, nd.y - exitTarget.y);
     const borderD = Math.max(0, -shape.sdf(nd.x, nd.y) - margin);
     if (cd <= S * 5.0 && borderD <= S * 1.8) {

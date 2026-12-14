@@ -612,6 +612,7 @@ export function generateStreamlinesMaze(userParams = {}) {
         }
       }
     } else {
+      if (shape.isOuterBoundary && !shape.isOuterBoundary(n.x, n.y)) continue;
       const borderD = -shape.sdf(n.x, n.y) - margin;
       if (borderD <= S * 2.0) {
         const [nx, ny] = shape.normal(n.x, n.y);

@@ -144,11 +144,11 @@ export function buildStandaloneSVG(maze, options = {}) {
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
   <defs>
     <clipPath id="shape-clip">
-      <path d="${shapePath}" />
+      <path d="${shapePath}" clip-rule="evenodd" />
     </clipPath>
   </defs>
   <rect x="0" y="0" width="${width}" height="${height}" fill="${outerBg}" />
-  <path d="${shapePath}" fill="#ffffff" />
+  <path d="${shapePath}" fill="#ffffff" fill-rule="evenodd" />
   <g fill="none" stroke="#000000" stroke-width="${fmt(wallWidth)}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#shape-clip)">
 ${wallPaths}
   </g>
@@ -186,11 +186,11 @@ ${wallPaths}
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
   <defs>
     <clipPath id="shape-clip">
-      <path d="${shapePath}" />
+      <path d="${shapePath}" clip-rule="evenodd" />
     </clipPath>
   </defs>
   <rect x="0" y="0" width="${width}" height="${height}" fill="#ffffff" />
-  <path d="${shapePath}" fill="#000000" />
+  <path d="${shapePath}" fill="#000000" fill-rule="evenodd" />
   <g fill="none" stroke="#ffffff" stroke-width="${fmt(pathWidth)}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#shape-clip)">
 ${branchPaths}
   </g>${ribbonGroup}${solutionMarkup}
