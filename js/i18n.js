@@ -266,7 +266,7 @@ export const resources = {
         packing: 'Remplissage',
         solution: 'Solution',
         trickyForks: 'Pièges',
-        trapScore: 'Score des pièges',
+        trapScore: 'Difficulté',
         time: 'Temps',
       },
 

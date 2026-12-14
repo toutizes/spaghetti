@@ -292,12 +292,17 @@ function setAlgorithm(algo, shouldRegen = true) {
 }
 
 const PORTRAIT_SHAPES = new Set(['tree', 'profile']);
+const BLACK_BG_SHAPES = new Set(['tree', 'profile', 'cloud']);
 
 function setShape(shapeId) {
   currentShapeId = shapeId;
   customEntryTarget = null;
   customExitTarget = null;
   setPickMode(null);
+
+  if (toggleBgBlack) {
+    toggleBgBlack.checked = BLACK_BG_SHAPES.has(shapeId);
+  }
 
   // Auto-select natural canvas orientation per shape (user can still override Orientation afterward)
   if (shapeId === 'custom' && customImageEl) {
