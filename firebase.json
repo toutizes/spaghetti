@@ -1,0 +1,34 @@
+{
+  "hosting": [
+    {
+      "site": "spaghetti-maze",
+      "public": ".",
+      "ignore": [
+        "firebase.json",
+        ".firebaserc",
+        ".gitignore",
+        ".git/**",
+        ".firebase/**",
+        "**/.*",
+        "**/.*/*",
+        "**/.*/*/**",
+        "**/node_modules/**"
+      ]
+    },
+    {
+      "site": "labyrinthe-o-spaghetti",
+      "public": ".",
+      "ignore": [
+        "firebase.json",
+        ".firebaserc",
+        ".gitignore",
+        ".git/**",
+        ".firebase/**",
+        "**/.*",
+        "**/.*/*",
+        "**/.*/*/**",
+        "**/node_modules/**"
+      ]
+    }
+  ]
+}
