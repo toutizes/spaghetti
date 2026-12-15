@@ -175,12 +175,67 @@ export function computeSmartLabelPositions(maze, shape) {
   function placeOne(info, other) {
     if (!info) return null;
     const { ax, ay, baseAngle } = info;
-    const dists = [28, 38, 50, 64, 80, 98, 120, 146].map((d) => d * k);
+
+    // Dedicated exact 4-edge placement for rectangles: always centered cleanly outside
+    // the exact opening edge (left/right/top/bottom) with zero diagonal drift or border overlap!
+    if (shape.isRect) {
+      const dL = Math.abs(ax);
+      const dR = Math.abs(width - ax);
+      const dT = Math.abs(ay);
+      const dB = Math.abs(height - ay);
+      const m = Math.min(dL, dR, dT, dB);
+      const rectGap = 7 * k;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+      let cx, cy;
+      let horizEdge = false;
+      if (m === dL) {
+        cx = -(rectGap + hw);
+        cy = clamp(ay, hh, height - hh);
+      } else if (m === dR) {
+        cx = width + rectGap + hw;
+        cy = clamp(ay, hh, height - hh);
+      } else if (m === dT) {
+        cx = clamp(ax, hw, width - hw);
+        cy = -(rectGap + hh);
+        horizEdge = true;
+      } else {
+        cx = clamp(ax, hw, width - hw);
+        cy = height + rectGap + hh;
+        horizEdge = true;
+      }
+
+      let shifted = false;
+      if (!isClearOfOther(cx, cy, other)) {
+        const step = horizEdge ? (hw * 2 + 12 * k) : (hh * 2 + 10 * k);
+        const candidates = [step, -step, step * 1.6, -step * 1.6];
+        for (let i = 0; i < candidates.length; i++) {
+          const tx = horizEdge ? clamp(cx + candidates[i], hw, width - hw) : cx;
+          const ty = horizEdge ? cy : clamp(cy + candidates[i], hh, height - hh);
+          if (isClearOfOther(tx, ty, other)) {
+            cx = tx;
+            cy = ty;
+            shifted = true;
+            break;
+          }
+        }
+      }
+
+      return {
+        x: cx,
+        y: cy,
+        anchorX: ax,
+        anchorY: ay,
+        dist: Math.hypot(cx - ax, cy - ay),
+        needsLeader: shifted,
+      };
+    }
+
+    const dists = [26, 36, 48, 62, 78, 96, 118, 146].map((d) => d * k);
     const angleSteps = [0, 0.25, -0.25, 0.52, -0.52, 0.85, -0.85, 1.22, -1.22, 1.6, -1.6, 2.1, -2.1];
 
-    // Allow badges slightly outside a rectangle border (since SVG markers float around frame),
-    // while keeping non-rect badges comfortably inside the canvas area
-    const boundPad = shape.isRect ? 46 * k : -6 * k;
+    // Keep non-rect badges comfortably inside (or just grazing) the canvas bounds
+    const boundPad = 14 * k;
     const minX = -boundPad + hw * 0.5;
     const maxX = width + boundPad - hw * 0.5;
     const minY = -boundPad + hh * 0.5;

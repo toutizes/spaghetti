@@ -82,6 +82,7 @@ export const resources = {
         openPdf: 'PDF',
         closeAdvanced: 'Close advanced settings',
         applySeed: 'Apply',
+        resetParams: 'Defaults',
       },
 
       markers: {
@@ -143,6 +144,7 @@ export const resources = {
         forks_one: '{{count}} tricky fork',
         forks_other: '{{count}} tricky forks',
         filePrefix: 'spaghetti-maze',
+        siteUrl: 'spaghetti-maze.web.app',
       },
     },
   },
@@ -216,6 +218,7 @@ export const resources = {
         openPdf: 'PDF',
         closeAdvanced: 'Fermer les paramètres avancés',
         applySeed: 'Appliquer',
+        resetParams: 'Par défaut',
       },
 
       markers: {
@@ -277,6 +280,7 @@ export const resources = {
         forks_one: '{{count}} piège',
         forks_other: '{{count}} pièges',
         filePrefix: 'labyrinthe-o-spaghetti',
+        siteUrl: 'labyrinthe-o-spaghetti.web.app',
       },
     },
   },

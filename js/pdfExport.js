@@ -16,6 +16,22 @@ function n(v) {
   return (Math.round(v * 1000) / 1000).toString();
 }
 
+// Standard Adobe Helvetica (Type1) glyph widths (per 1000 units) for accurate right-alignment
+const HELV_WIDTHS = {
+  ' ': 278, '-': 333, '.': 278, '/': 278, ':': 278,
+  a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222,
+  j: 222, k: 500, l: 222, m: 833, n: 556, o: 556, p: 556, q: 556, r: 333,
+  s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500,
+};
+
+function helveticaTextWidth(str, fontSize) {
+  let units = 0;
+  for (let i = 0; i < str.length; i++) {
+    units += HELV_WIDTHS[str[i]] ?? 556;
+  }
+  return (units / 1000) * fontSize;
+}
+
 // WinAnsi (Windows-1252) code map for characters outside ISO-8859-1 (0x00..0xFF)
 const WINANSI_EXTRA = {
   0x20AC: 0x80, // €
@@ -276,9 +292,11 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
   const shapePdfOps = svgPathToPdfOps(shapePath);
 
   // Page layout margins (in PDF points, 72 pt = 1 inch)
-  const padX = 42;
-  const padTop = 50;
-  const padBottom = 38;
+  // Rectangles get extra perimeter margin so external IN/OUT badges sit cleanly on the page
+  // without touching the border, title, or bottom footer.
+  const padX = isRect ? 62 : 44;
+  const padTop = isRect ? 58 : 50;
+  const padBottom = isRect ? 54 : 40;
   const availW = pageW - 2 * padX;
   const availH = pageH - padTop - padBottom;
 
@@ -299,8 +317,12 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
   lines.push(`BT /F2 13 Tf ${n(padX)} ${n(pageH - 30)} Td (${pdfEscapeText(headerText)}) Tj ET`);
   if (subtitle) {
     lines.push('0.45 g');
-    lines.push(`BT /F1 8.5 Tf ${n(padX)} ${n(18)} Td (${pdfEscapeText(subtitle)}) Tj ET`);
+    lines.push(`BT /F1 8.5 Tf ${n(padX)} ${n(15)} Td (${pdfEscapeText(subtitle)}) Tj ET`);
   }
+  const footerRight = options.footerRightText || 'spaghetti-maze.web.app';
+  const footerRightW = helveticaTextWidth(footerRight, 8.5);
+  lines.push('0.45 g');
+  lines.push(`BT /F1 8.5 Tf ${n(pageW - padX - footerRightW)} ${n(15)} Td (${pdfEscapeText(footerRight)}) Tj ET`);
 
   // Enter SVG coordinate space (0..width, 0..height with +y down) via single CTM
   lines.push('q');
@@ -405,8 +427,8 @@ function buildPageContentStream(maze, shape, options, drawSolution) {
       const ay = pageH - (offY + info.anchorY * scale);
       const bw = label.length * 5.4 + 10;
       const bh = 13.5;
-      const rx = Math.max(6, Math.min(pageW - bw - 6, bx - bw * 0.5));
-      const ry = Math.max(26, Math.min(pageH - bh - 34, by - bh * 0.5));
+      const rx = Math.max(8, Math.min(pageW - bw - 8, bx - bw * 0.5));
+      const ry = Math.max(29, Math.min(pageH - bh - 36, by - bh * 0.5));
 
       lines.push('q');
       if (info.needsLeader) {

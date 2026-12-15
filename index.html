@@ -150,6 +150,8 @@
         <span data-i18n="sections.advancedToggle">Advanced Settings &amp; Stats</span>
         <span class="adv-arrow" id="adv-arrow" aria-hidden="true">→</span>
       </button>
+
+      <p class="sidebar-copyright">&copy; Toutizes 2026</p>
     </aside>
 
     <!-- SECOND COLUMN: ADVANCED SETTINGS & STATS -->
@@ -191,7 +193,10 @@
         </div>
 
         <div class="card">
-          <h3 class="section-title" data-i18n="sections.algoParams">Algorithm Parameters</h3>
+          <div class="section-head-row">
+            <h3 class="section-title" data-i18n="sections.algoParams">Algorithm Parameters</h3>
+            <button id="btn-reset-algo-params" class="btn tiny ghost" data-i18n="toolbar.resetParams">Defaults</button>
+          </div>
 
           <!-- Algorithm #1: Branching Streamlines Controls -->
           <div class="algo-controls hidden" data-algo-controls="streamlines">

@@ -19,6 +19,7 @@ const btnToggleAdvanced = document.getElementById('btn-toggle-advanced');
 const btnCloseAdvanced = document.getElementById('btn-close-advanced');
 const advancedPanel = document.getElementById('advanced-panel');
 const svgEl = document.getElementById('maze-svg');
+const svgFrame = document.getElementById('svg-frame');
 const algoButtons = document.querySelectorAll('.algo-btn[data-algo]');
 const algoControlGroups = document.querySelectorAll('[data-algo-controls]');
 const shapeButtons = document.querySelectorAll('.shape-btn[data-shape]');
@@ -40,6 +41,7 @@ const btnStageSolution = document.getElementById('btn-stage-solution');
 const btnStagePdf = document.getElementById('btn-stage-pdf');
 const btnDownload = document.getElementById('btn-download');
 const btnRegenSeed = document.getElementById('btn-regen-seed');
+const btnResetAlgoParams = document.getElementById('btn-reset-algo-params');
 const inputSeed = document.getElementById('input-seed');
 
 const footForks = document.getElementById('foot-forks');
@@ -494,6 +496,7 @@ function renderMaze(maze, { animate = false } = {}) {
   svgEl.setAttribute('width', width);
   svgEl.setAttribute('height', height);
   svgEl.innerHTML = '';
+  if (svgFrame) svgFrame.classList.toggle('rect-frame', isRect);
 
   // Update stats & subtle footer pills
   statBranches.textContent = stats.branchCount;
@@ -1039,6 +1042,38 @@ if (btnStageSolution) {
   });
 }
 btnRegenSeed.addEventListener('click', () => regenerate({ newSeed: false, animate: false }));
+if (btnResetAlgoParams) {
+  btnResetAlgoParams.addEventListener('click', () => {
+    if (currentAlgo === 'voronoi') {
+      ctrlRelaxIterations.value = VORONOI_DEFAULTS.relaxIterations;
+      ctrlParallelism.value = VORONOI_DEFAULTS.parallelism;
+      ctrlMomentum.value = VORONOI_DEFAULTS.momentum;
+      ctrlFlowStrength.value = VORONOI_DEFAULTS.flowStrength;
+      ctrlVNoiseScale.value = VORONOI_DEFAULTS.noiseScale;
+      ctrlWinding.value = VORONOI_DEFAULTS.winding;
+      ctrlSmoothIterations.value = VORONOI_DEFAULTS.smoothIterations;
+    } else if (currentAlgo === 'elastic') {
+      ctrlGrowthSteps.value = ELASTIC_DEFAULTS.growthSteps;
+      ctrlStiffness.value = ELASTIC_DEFAULTS.stiffness;
+      ctrlBranchRate.value = ELASTIC_DEFAULTS.branchRate;
+      ctrlBuckleForce.value = ELASTIC_DEFAULTS.buckleForce;
+      ctrlSettleSteps.value = ELASTIC_DEFAULTS.settleSteps;
+    } else if (currentAlgo === 'reaction') {
+      ctrlFeed.value = REACTION_DEFAULTS.feed;
+      ctrlKill.value = REACTION_DEFAULTS.kill;
+      ctrlRdIterations.value = REACTION_DEFAULTS.iterations;
+      ctrlWavelengthScale.value = REACTION_DEFAULTS.wavelengthScale;
+      ctrlRdSmooth.value = REACTION_DEFAULTS.smoothIterations;
+    } else {
+      ctrlTurnRadius.value = STREAMLINES_DEFAULTS.turnRadiusFactor;
+      ctrlCurviness.value = STREAMLINES_DEFAULTS.curviness;
+      ctrlNoiseScale.value = STREAMLINES_DEFAULTS.noiseScale;
+      ctrlHugging.value = STREAMLINES_DEFAULTS.hugging;
+    }
+    updateLabels();
+    regenerate({ newSeed: false, animate: false });
+  });
+}
 inputSeed.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') regenerate({ newSeed: false, animate: false });
 });
@@ -1121,6 +1156,7 @@ if (btnStagePdf) {
       title: t('pdf.title', { shape: shapeLabel }),
       solutionSuffix: t('pdf.solutionSuffix'),
       subtitle: t('pdf.subtitle', { seed: inputSeed.value, algo: algoLabel, forks: forksText }),
+      footerRightText: t('pdf.siteUrl'),
       inLabelText: t('markers.in'),
       outLabelText: t('markers.out'),
     });

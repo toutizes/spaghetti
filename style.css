@@ -62,6 +62,14 @@ html, body {
   flex-shrink: 0;
 }
 
+.sidebar-copyright {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  padding: 2px 4px 0;
+  opacity: 0.85;
+}
+
 .brand {
   padding: 2px 4px 4px;
 }
@@ -115,6 +123,19 @@ html, body {
   letter-spacing: 0.07em;
   color: var(--muted);
   font-weight: 700;
+}
+
+.section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn.tiny {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 6px;
 }
 
 /* Shape Icon Grid */
@@ -749,6 +770,10 @@ input[type="number"]:focus {
   max-height: 100%;
 }
 
+.svg-frame.rect-frame {
+  padding: 34px 66px;
+}
+
 .svg-inner {
   position: relative;
   display: inline-flex;
@@ -765,8 +790,17 @@ input[type="number"]:focus {
   border-radius: 6px;
 }
 
+.svg-frame.rect-frame #maze-svg {
+  max-width: calc(100vw - 550px);
+  max-height: calc(100vh - 215px);
+}
+
 .app.advanced-open #maze-svg {
   max-width: calc(100vw - 730px);
+}
+
+.app.advanced-open .svg-frame.rect-frame #maze-svg {
+  max-width: calc(100vw - 840px);
 }
 
 #maze-svg.pick-cursor {
