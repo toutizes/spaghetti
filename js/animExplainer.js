@@ -651,12 +651,23 @@ function createStreamlinesExplainer(opts) {
   const flowEl = el('path', { d: allFlowD, fill: 'none', stroke: '#818cf8', 'stroke-width': Math.max(1.4, pathWidth * 0.14), 'stroke-linecap': 'round', opacity: '0' });
   const mainStrandEl = el('path', { d: '', fill: 'none', stroke: '#38bdf8', 'stroke-width': strandW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0' });
   const packStrandsEl = el('path', { d: '', fill: 'none', stroke: '#ffffff', 'stroke-width': strandW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0' });
+  const activeBranchEl = el('path', { d: '', fill: 'none', stroke: '#38bdf8', 'stroke-width': strandW * 1.08, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0' });
   const pocketStrandsEl = el('path', { d: '', fill: 'none', stroke: '#34d399', 'stroke-width': strandW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0' });
   const forkDotsEl = el('path', { d: '', fill: 'none', stroke: '#fbbf24', 'stroke-width': dotR * 2.2, 'stroke-linecap': 'round', opacity: '0' });
-  const tipRingEl = el('circle', { r: Math.max(6, pathWidth * 0.75), fill: 'none', stroke: '#fb923c', 'stroke-width': Math.max(2, pathWidth * 0.2), opacity: '0', cx: -100, cy: -100 });
+  // Exact radius-S collision-avoidance clearance bubble carried by the active growing tip!
+  const tipRingEl = el('circle', {
+    r: S,
+    fill: 'rgba(251, 146, 60, 0.16)',
+    stroke: '#fb923c',
+    'stroke-width': Math.max(1.8, pathWidth * 0.16),
+    'stroke-dasharray': `${fmt(S * 0.28)} ${fmt(S * 0.18)}`,
+    opacity: '0',
+    cx: -100,
+    cy: -100,
+  });
   const tipDotEl = el('circle', { r: Math.max(3.5, pathWidth * 0.45), fill: '#fb923c', opacity: '0', cx: -100, cy: -100 });
 
-  blueprintGroup.append(flowEl, mainStrandEl, packStrandsEl, pocketStrandsEl, forkDotsEl, tipRingEl, tipDotEl);
+  blueprintGroup.append(flowEl, mainStrandEl, packStrandsEl, activeBranchEl, pocketStrandsEl, forkDotsEl, tipRingEl, tipDotEl);
 
   function hideAll() {
     blueprintGroup.setAttribute('opacity', '1');
@@ -666,7 +677,7 @@ function createStreamlinesExplainer(opts) {
     shapeOutlineEl.setAttribute('opacity', '0.55');
     shapeOutlineEl.removeAttribute('stroke-dasharray');
     shapeOutlineEl.removeAttribute('stroke-dashoffset');
-    for (const node of [flowEl, mainStrandEl, packStrandsEl, pocketStrandsEl, forkDotsEl, tipRingEl, tipDotEl]) {
+    for (const node of [flowEl, mainStrandEl, packStrandsEl, activeBranchEl, pocketStrandsEl, forkDotsEl, tipRingEl, tipDotEl]) {
       node.setAttribute('opacity', '0');
     }
   }
@@ -690,7 +701,7 @@ function createStreamlinesExplainer(opts) {
     }
 
     if (step.id === 'mainStrand') {
-      flowEl.setAttribute('opacity', '0.32');
+      flowEl.setAttribute('opacity', '0.36');
       const count = Math.max(2, Math.floor(easeInOutCubic(p) * mainPtCount));
       mainStrandEl.setAttribute('stroke', '#38bdf8');
       mainStrandEl.setAttribute('stroke-width', strandW * 1.05);
@@ -699,36 +710,47 @@ function createStreamlinesExplainer(opts) {
       if (count >= 2 && count <= mainPtCount) {
         const tx = mainCoords[(count - 1) * 2], ty = mainCoords[(count - 1) * 2 + 1];
         tipDotEl.setAttribute('cx', tx); tipDotEl.setAttribute('cy', ty); tipDotEl.setAttribute('opacity', '1');
-        tipRingEl.setAttribute('cx', tx); tipRingEl.setAttribute('cy', ty); tipRingEl.setAttribute('opacity', '0.85');
+        tipRingEl.setAttribute('cx', tx); tipRingEl.setAttribute('cy', ty); tipRingEl.setAttribute('opacity', '0.92');
       }
       return;
     }
 
     if (step.id === 'forks') {
-      flowEl.setAttribute('opacity', '0.20');
+      // Keep the same noise flow field clearly visible to show it steers EVERY branch!
+      flowEl.setAttribute('opacity', '0.30');
       mainStrandEl.setAttribute('stroke', '#93c5fd');
       mainStrandEl.setAttribute('stroke-width', strandW);
       mainStrandEl.setAttribute('d', mainFullD);
       mainStrandEl.setAttribute('opacity', '0.95');
 
       const nBranches = packBranchPaths.length;
-      const shown = Math.max(0, Math.floor(p * nBranches));
+      const exactIdx = p * nBranches;
+      const completed = Math.min(nBranches, Math.floor(exactIdx));
+      const localFrac = exactIdx - completed;
+
       packStrandsEl.setAttribute('stroke', '#ffffff');
-      packStrandsEl.setAttribute('d', packBranchPaths.slice(0, shown).join(''));
+      packStrandsEl.setAttribute('d', packBranchPaths.slice(0, completed).join(''));
       packStrandsEl.setAttribute('opacity', '1');
 
-      // Show amber fork anchor dots as each branch spawns!
-      const dotCount = Math.min(forkRoots.length / 2, shown);
+      // Show amber fork anchor dots as each branch spawns
+      const dotCount = Math.min(forkRoots.length / 2, Math.min(nBranches, completed + 1));
       if (dotCount > 0) {
         forkDotsEl.setAttribute('d', buildDotsPath(forkRoots, 0, dotCount));
         forkDotsEl.setAttribute('opacity', '0.85');
       }
-      if (shown > 0 && shown <= nBranches) {
-        const bCoords = growthBranches[shown];
-        if (bCoords && bCoords.length >= 2) {
-          const tx = bCoords[bCoords.length - 2], ty = bCoords[bCoords.length - 1];
+
+      // Smoothly grow the active branch point-by-point carrying its radius-S safety bubble!
+      if (completed < nBranches) {
+        const bCoords = growthBranches[1 + completed];
+        if (bCoords && bCoords.length >= 4) {
+          const bPts = bCoords.length / 2;
+          const ptCount = Math.max(2, Math.min(bPts, Math.ceil(localFrac * bPts)));
+          activeBranchEl.setAttribute('d', buildPolylinePath(bCoords, ptCount));
+          activeBranchEl.setAttribute('opacity', '1');
+          const tx = bCoords[(ptCount - 1) * 2];
+          const ty = bCoords[(ptCount - 1) * 2 + 1];
           tipDotEl.setAttribute('cx', tx); tipDotEl.setAttribute('cy', ty); tipDotEl.setAttribute('opacity', '1');
-          tipRingEl.setAttribute('cx', tx); tipRingEl.setAttribute('cy', ty); tipRingEl.setAttribute('opacity', '0.85');
+          tipRingEl.setAttribute('cx', tx); tipRingEl.setAttribute('cy', ty); tipRingEl.setAttribute('opacity', '0.92');
         }
       }
       return;
