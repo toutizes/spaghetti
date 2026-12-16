@@ -136,7 +136,10 @@ export function generateReactionMaze(userParams = {}) {
     wavelengthScale,
     smoothIterations,
     seed,
+    recordTrace = false,
   } = params;
+
+  const trace = recordTrace ? { pdeSnapshots: [] } : null;
 
   const t0 = performance.now();
   const rng = createRNG(seed);
@@ -225,6 +228,38 @@ export function generateReactionMaze(userParams = {}) {
   const Fk = feed + kill;
   const simSteps = Math.max(120, iterations);
 
+  function capturePDEFrame() {
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < size; i++) {
+      if (!inShape[i]) continue;
+      const val = v[i];
+      if (val < mn) mn = val;
+      if (val > mx) mx = val;
+    }
+    const span = Math.max(1e-4, mx - mn);
+    const snap = new Uint8Array(size);
+    for (let i = 0; i < size; i++) {
+      if (!inShape[i]) continue;
+      snap[i] = Math.max(1, Math.min(255, Math.round(((v[i] - mn) / span) * 254) + 1));
+    }
+    trace.pdeSnapshots.push(snap);
+  }
+
+  const pdeSnapSteps = trace ? new Set() : null;
+  if (trace) {
+    trace.gw = gw;
+    trace.gh = gh;
+    trace.margin = margin;
+    trace.scaleX = scaleX;
+    trace.scaleY = scaleY;
+    capturePDEFrame(); // step 0: initial activator seeds
+    // Capture 9 progressive snapshots weighted slightly toward early-mid stripe emergence
+    for (let k = 1; k <= 9; k++) {
+      const frac = (k / 9) ** 1.15;
+      pdeSnapSteps.add(Math.max(1, Math.min(simSteps - 1, Math.round(frac * (simSteps - 1)))));
+    }
+  }
+
   for (let step = 0; step < simSteps; step++) {
     for (let y = 1; y < gh - 1; y++) {
       const row = y * gw;
@@ -276,6 +311,10 @@ export function generateReactionMaze(userParams = {}) {
 
     let tmp = u; u = uNext; uNext = tmp;
     tmp = v; v = vNext; vNext = tmp;
+
+    if (pdeSnapSteps && pdeSnapSteps.has(step)) {
+      capturePDEFrame();
+    }
   }
 
   // =========================================================================
@@ -329,6 +368,10 @@ export function generateReactionMaze(userParams = {}) {
       const nb = bin[idx - 1] + bin[idx + 1] + bin[idx - gw] + bin[idx + gw];
       if (nb === 0) bin[idx] = 0;
     }
+  }
+
+  if (trace) {
+    trace.binGrid = bin.slice();
   }
 
   zhangSuenThin(bin, gw, gh);
@@ -405,6 +448,23 @@ export function generateReactionMaze(userParams = {}) {
         v0.alive = false;
       }
     }
+  }
+
+  if (trace) {
+    const rawEdges = [];
+    for (let i = 0; i < verts.length; i++) {
+      if (!verts[i].alive) continue;
+      const vi = verts[i];
+      for (let k = 0; k < vi.nbrs.length; k++) {
+        const nb = vi.nbrs[k];
+        if (nb > i && verts[nb].alive) {
+          rawEdges.push(vi.x, vi.y, verts[nb].x, verts[nb].y);
+        }
+      }
+    }
+    trace.rawSkelEdges = new Float32Array(rawEdges);
+    trace.cutEdges = [];
+    trace.bridgeEdges = [];
   }
 
   // =========================================================================
@@ -511,6 +571,11 @@ export function generateReactionMaze(userParams = {}) {
 
     // Unlink everything across the gap
     for (let k = startDel - 1; k <= endDel; k++) {
+      if (trace) {
+        const va = verts[chainVerts[k]];
+        const vb = verts[chainVerts[k + 1]];
+        trace.cutEdges.push(va.x, va.y, vb.x, vb.y);
+      }
       unlinkV(chainVerts[k], chainVerts[k + 1]);
     }
     for (let k = startDel; k <= endDel; k++) {
@@ -552,6 +617,22 @@ export function generateReactionMaze(userParams = {}) {
         }
       }
     }
+  }
+
+  if (trace) {
+    const postEdges = [];
+    for (let i = 0; i < verts.length; i++) {
+      if (!verts[i].alive) continue;
+      const vi = verts[i];
+      for (let k = 0; k < vi.nbrs.length; k++) {
+        const nb = vi.nbrs[k];
+        if (nb > i && verts[nb].alive) {
+          postEdges.push(vi.x, vi.y, verts[nb].x, verts[nb].y);
+        }
+      }
+    }
+    trace.postCycleEdges = new Float32Array(postEdges);
+    trace.cutEdges = new Float32Array(trace.cutEdges);
   }
 
   // =========================================================================
@@ -693,6 +774,10 @@ export function generateReactionMaze(userParams = {}) {
     if (ru === rv) continue;
     if (!isBridgeClean(u, v)) continue;
 
+    if (trace) {
+      trace.bridgeEdges.push(verts[u].x, verts[u].y, verts[v].x, verts[v].y);
+    }
+
     // Insert bridge (subdivide if longer than 0.6 * S for smooth curves)
     const steps = Math.max(1, Math.round(d / (S * 0.55)));
     let prev = u;
@@ -708,6 +793,11 @@ export function generateReactionMaze(userParams = {}) {
     }
     linkV(prev, v);
     compUF[ru] = rv;
+  }
+
+  if (trace) {
+    trace.bridgeEdges = new Float32Array(trace.bridgeEdges);
+    trace.islandCount = compSizes.filter((sz) => sz >= 3).length;
   }
 
   // Prune tiny dead-end spurs (< 0.72 * S) attached to forks so junctions stay crisp & clean
@@ -892,6 +982,20 @@ export function generateReactionMaze(userParams = {}) {
   };
   clampAllInterior();
 
+  if (trace) {
+    const pre = new Float32Array(rNodes.length * 2);
+    const sEdges = [];
+    for (let i = 0; i < rNodes.length; i++) {
+      pre[i * 2] = rNodes[i].x;
+      pre[i * 2 + 1] = rNodes[i].y;
+      if (i > 1 && rNodes[i].parent != null && rNodes[i].parent >= 1) {
+        sEdges.push(rNodes[i].parent, i);
+      }
+    }
+    trace.preSmoothCoords = pre;
+    trace.smoothEdges = new Int32Array(sEdges);
+  }
+
   // Clearance-safe Laplacian curve smoothing to eliminate pixel staircase completely
   if (smoothIterations > 0 && rNodes.length > 3) {
     const smoothMinD2 = (S * 0.94) ** 2;
@@ -974,6 +1078,15 @@ export function generateReactionMaze(userParams = {}) {
   }
 
   clampAllInterior();
+
+  if (trace) {
+    const post = new Float32Array(rNodes.length * 2);
+    for (let i = 0; i < rNodes.length; i++) {
+      post[i * 2] = rNodes[i].x;
+      post[i * 2 + 1] = rNodes[i].y;
+    }
+    trace.postSmoothCoords = post;
+  }
 
   // Recompute exact distFromRoot after smoothing
   rNodes[0].distFromRoot = 0;
@@ -1131,5 +1244,6 @@ export function generateReactionMaze(userParams = {}) {
       coveragePct: Math.round(coveragePct * 10) / 10,
       elapsedMs: Math.round(elapsedMs),
     },
+    ...(trace ? { trace } : {}),
   };
 }

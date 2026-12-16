@@ -400,7 +400,7 @@
         <div class="toolbar-group">
           <button id="btn-generate" class="tool-btn primary-tool" data-i18n="toolbar.newMaze">↻ New Maze</button>
           <button id="btn-stage-solution" class="tool-btn" data-i18n="toolbar.solution">Solution</button>
-          <button id="btn-stage-animate" class="tool-btn" data-i18n="toolbar.animate">▶ Animate</button>
+          <button id="btn-stage-animate" class="tool-btn" data-i18n="toolbar.animate">▶ Explain</button>
         </div>
         <div class="toolbar-group">
           <button id="btn-stage-pdf" class="tool-btn accent-tool" data-i18n="toolbar.openPdf">PDF</button>
@@ -425,6 +425,37 @@
         <span class="foot-pill" id="foot-forks">—</span>
         <span class="foot-pill" id="foot-packing">—</span>
         <span class="foot-pill" id="foot-seed">Seed #42</span>
+      </div>
+
+      <!-- INTERACTIVE ALGORITHM EXPLAINER OVERLAY -->
+      <div class="explainer-card hidden" id="explainer-card" role="region" aria-live="polite">
+        <div class="explainer-top">
+          <div class="explainer-title-row">
+            <span class="explainer-badge" id="explainer-badge">Step 1 / 7</span>
+            <h3 class="explainer-title" id="explainer-title">Silhouette &amp; Rim Anchors</h3>
+          </div>
+          <div class="explainer-controls">
+            <button id="btn-exp-prev" class="exp-btn icon-btn" title="Prev" aria-label="Prev" data-i18n-title="explainer.prev" data-i18n-aria="explainer.prev">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.5 3.5L6 8l4.5 4.5" />
+              </svg>
+            </button>
+            <button id="btn-exp-play" class="exp-btn primary icon-btn" title="Pause" aria-label="Pause">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+                <rect x="3.5" y="2.5" width="3.2" height="11" rx="0.9" />
+                <rect x="9.3" y="2.5" width="3.2" height="11" rx="0.9" />
+              </svg>
+            </button>
+            <button id="btn-exp-next" class="exp-btn icon-btn" title="Next" aria-label="Next" data-i18n-title="explainer.next" data-i18n-aria="explainer.next">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5.5 3.5L10 8l-4.5 4.5" />
+              </svg>
+            </button>
+            <button id="btn-exp-close" class="exp-btn ghost icon-btn" title="Done" aria-label="Done" data-i18n-title="explainer.close" data-i18n-aria="explainer.close">✕</button>
+          </div>
+        </div>
+        <p class="explainer-desc" id="explainer-desc"></p>
+        <div class="explainer-steps" id="explainer-steps"></div>
       </div>
     </main>
   </div>

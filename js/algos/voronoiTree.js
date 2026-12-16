@@ -500,7 +500,10 @@ export function generateVoronoiMaze(userParams = {}) {
     winding,
     smoothIterations,
     seed,
+    recordTrace = false,
   } = params;
+
+  const trace = recordTrace ? {} : null;
 
   const t0 = performance.now();
   const rng = createRNG(seed);
@@ -536,6 +539,17 @@ export function generateVoronoiMaze(userParams = {}) {
 
   let sites = samplePoissonDisk(shape, margin, seedMinDist, rng, anchors);
 
+  if (trace) {
+    trace.contourPts = contourPts.map((p) => [p.x, p.y]);
+    trace.rawCount = sites.length;
+    const raw = new Float32Array(sites.length * 2);
+    for (let i = 0; i < sites.length; i++) {
+      raw[i * 2] = sites[i].x;
+      raw[i * 2 + 1] = sites[i].y;
+    }
+    trace.rawSites = raw;
+  }
+
   if (relaxIterations > 0) {
     const firstPass = Math.max(2, relaxIterations);
     relaxPoints(sites, shape, margin, idealDist, firstPass, hardMinDist);
@@ -545,11 +559,33 @@ export function generateVoronoiMaze(userParams = {}) {
 
   const N = sites.length;
 
+  if (trace) {
+    const rel = new Float32Array(N * 2);
+    for (let i = 0; i < N; i++) {
+      rel[i * 2] = sites[i].x;
+      rel[i * 2 + 1] = sites[i].y;
+    }
+    trace.relaxedSites = rel;
+  }
+
   // =========================================================================
   // STEP 2: Planar Delaunay Triangulation (Wall-Safe & Shape-Inside Filtered)
   // =========================================================================
   const minEdgeClear = Math.min(S * 0.855, pathWidth + wallWidth * 0.45);
   const adj = buildDelaunayAdjacency(sites, S * 1.85, minEdgeClear, shape, margin);
+
+  if (trace) {
+    const dEdges = [];
+    for (let u = 0; u < N; u++) {
+      const nbs = adj[u];
+      for (let k = 0; k < nbs.length; k++) {
+        if (nbs[k] > u) {
+          dEdges.push(u, nbs[k]);
+        }
+      }
+    }
+    trace.delaunayEdges = new Int32Array(dEdges);
+  }
 
   // =========================================================================
   // STEP 3: Flow-Field + Momentum-Biased Growing Tree (Spanning Tree)
@@ -605,6 +641,7 @@ export function generateVoronoiMaze(userParams = {}) {
   hasDir[rootSite] = 1;
 
   const active = [rootSite];
+  const carveSteps = trace ? [] : null;
 
   // Carve spanning tree (loop ensures even disconnected fallback components get joined)
   while (active.length > 0) {
@@ -722,6 +759,7 @@ export function generateVoronoiMaze(userParams = {}) {
       visited[bestV] = 1;
       parentOf[bestV] = u;
       childrenOf[u].push(bestV);
+      if (carveSteps) carveSteps.push(u, bestV);
       const dx = sites[bestV].x - sites[u].x;
       const dy = sites[bestV].y - sites[u].y;
       const len = Math.hypot(dx, dy) || 1;
@@ -742,6 +780,27 @@ export function generateVoronoiMaze(userParams = {}) {
       }
       active.push(bestV);
     }
+  }
+
+  if (trace) {
+    trace.rootSite = rootSite;
+    trace.carveOrder = new Int32Array(carveSteps);
+    // Sample sparse flow field vectors strictly inside the silhouette for visual explanation
+    const flowSamples = [];
+    const cols = 20;
+    const rows = Math.max(10, Math.round((height / width) * cols));
+    const stepX = width / (cols + 1);
+    const stepY = height / (rows + 1);
+    for (let r = 1; r <= rows; r++) {
+      const fy = r * stepY;
+      for (let c = 1; c <= cols; c++) {
+        const fx = c * stepX;
+        if (!shape.contains(fx, fy, margin * 0.8)) continue;
+        const theta = noise.fbm(fx * noiseScale, fy * noiseScale, 2) * Math.PI * 2.4;
+        flowSamples.push([fx, fy, Math.cos(theta), Math.sin(theta)]);
+      }
+    }
+    trace.flowSamples = flowSamples;
   }
 
   // =========================================================================
@@ -817,6 +876,15 @@ export function generateVoronoiMaze(userParams = {}) {
         }
       }
     }
+  }
+
+  if (trace) {
+    const sm = new Float32Array(N * 2);
+    for (let i = 0; i < N; i++) {
+      sm[i * 2] = sites[i].x;
+      sm[i * 2 + 1] = sites[i].y;
+    }
+    trace.smoothedSites = sm;
   }
 
   // =========================================================================
@@ -1032,5 +1100,6 @@ export function generateVoronoiMaze(userParams = {}) {
       coveragePct: Math.round(coveragePct * 10) / 10,
       elapsedMs: Math.round(elapsedMs),
     },
+    ...(trace ? { trace } : {}),
   };
 }

@@ -9,6 +9,7 @@ import { applyExitPlacement } from './exitOptimizer.js';
 import { buildMazePDF } from './pdfExport.js';
 import { pointsToSmoothSVGPath, buildStandaloneSVG, computeSmartLabelPositions } from './svgUtils.js';
 import { initI18n, t, getCurrentLanguage, setLanguage, applyTranslations } from './i18n.js';
+import { createAlgorithmExplainer } from './animExplainer.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ANIMATION_DURATION_SEC = 15.0; // 10x slower progressive strand-growth playback
@@ -117,6 +118,16 @@ const toggleMarkers = document.getElementById('toggle-markers');
 const markerIn = document.getElementById('marker-in');
 const markerOut = document.getElementById('marker-out');
 
+const explainerCard = document.getElementById('explainer-card');
+const explainerBadge = document.getElementById('explainer-badge');
+const explainerTitle = document.getElementById('explainer-title');
+const explainerDesc = document.getElementById('explainer-desc');
+const explainerSteps = document.getElementById('explainer-steps');
+const btnExpPrev = document.getElementById('btn-exp-prev');
+const btnExpPlay = document.getElementById('btn-exp-play');
+const btnExpNext = document.getElementById('btn-exp-next');
+const btnExpClose = document.getElementById('btn-exp-close');
+
 const statBranches = document.getElementById('stat-branches');
 const statCoverage = document.getElementById('stat-coverage');
 const statSolution = document.getElementById('stat-solution');
@@ -150,6 +161,8 @@ let currentDualKey = '';
 let currentAdaptiveRibbons = null;
 let currentAdaptiveKey = '';
 let animFrameId = null;
+let activeExplainer = null;
+let activeExplainerStep = null;
 
 function getBgMode() {
   return toggleBgBlack && toggleBgBlack.checked ? 'black' : 'silhouette';
@@ -350,6 +363,12 @@ function stopAnimation() {
     cancelAnimationFrame(animFrameId);
     animFrameId = null;
   }
+  if (activeExplainer) {
+    activeExplainer.destroy();
+    activeExplainer = null;
+    activeExplainerStep = null;
+  }
+  if (explainerCard) explainerCard.classList.add('hidden');
   setAnimateButtonState(false);
 }
 
@@ -429,10 +448,16 @@ function syncLanguageUI() {
   langButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lang === lang);
   });
-  setAnimateButtonState(animFrameId != null);
+  setAnimateButtonState(animFrameId != null || activeExplainer != null);
+  if (activeExplainer && activeExplainerStep) {
+    updateExplainerCardText(activeExplainerStep);
+    updateExplainerPlayButton();
+  }
   if (currentMaze) {
     updateFooterPills(currentMaze);
-    positionMarkers(currentMaze);
+    if (!activeExplainer || (activeExplainerStep && activeExplainerStep.showFinalMarkers)) {
+      positionMarkers(currentMaze);
+    }
   }
 }
 
@@ -1020,16 +1045,245 @@ svgEl.addEventListener('click', (e) => {
   reapplyExitMode();
 });
 
+function renderFinalMazeIntoGroup(maze, targetGroup) {
+  const {
+    width,
+    height,
+    pathWidth,
+    nodes,
+    branches,
+    isRect = true,
+    outerSVGPath = null,
+    renderOptions = {},
+  } = maze;
+  const subsample = renderOptions.subsample ?? 2;
+  const tension = renderOptions.tension ?? 1 / 6;
+  const bgMode = getBgMode();
+  const shapePath = outerSVGPath || `M 0 0 H ${width} V ${height} H 0 Z`;
+
+  if (displayMode === 'dual') {
+    const dual = getDualWallsForCurrentMaze();
+    targetGroup.appendChild(createSVGEl('rect', {
+      x: 0,
+      y: 0,
+      width,
+      height,
+      fill: bgMode === 'black' ? '#000000' : '#ffffff',
+    }));
+    targetGroup.appendChild(createSVGEl('path', {
+      d: shapePath,
+      fill: '#ffffff',
+      'fill-rule': 'evenodd',
+    }));
+    targetGroup.appendChild(createSVGEl('path', {
+      d: shapePath,
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': dual.wallWidth * 2,
+      'stroke-linejoin': 'round',
+      'clip-path': 'url(#explainer-shape-clip)',
+    }));
+    const doorsAttrs = {
+      fill: 'none',
+      stroke: '#ffffff',
+      'stroke-width': pathWidth * 0.98,
+      'stroke-linecap': 'butt',
+    };
+    if (bgMode === 'black') doorsAttrs['clip-path'] = 'url(#explainer-shape-clip)';
+    const doorsGroup = createSVGEl('g', doorsAttrs);
+    doorsGroup.appendChild(createSVGEl('line', {
+      x1: dual.entryOpening.x0, y1: dual.entryOpening.y0,
+      x2: dual.entryOpening.x1, y2: dual.entryOpening.y1,
+    }));
+    doorsGroup.appendChild(createSVGEl('line', {
+      x1: dual.exitOpening.x0, y1: dual.exitOpening.y0,
+      x2: dual.exitOpening.x1, y2: dual.exitOpening.y1,
+    }));
+    targetGroup.appendChild(doorsGroup);
+
+    const wallsGroup = createSVGEl('g', {
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': dual.wallWidth,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'clip-path': 'url(#explainer-shape-clip)',
+    });
+    for (let i = 0; i < dual.wallChains.length; i++) {
+      const ch = dual.wallChains[i];
+      if (ch.length < 2) continue;
+      wallsGroup.appendChild(createSVGEl('path', { d: pointsToSmoothSVGPath(ch, 1, 0.14) }));
+    }
+    targetGroup.appendChild(wallsGroup);
+    return;
+  }
+
+  const isAdaptive = displayMode === 'adaptive';
+  const adaptiveData = isAdaptive ? getAdaptiveRibbonsForCurrentMaze() : null;
+  const useSilhouette = !isRect && outerSVGPath && bgMode !== 'black';
+
+  if (useSilhouette) {
+    targetGroup.appendChild(createSVGEl('rect', { x: 0, y: 0, width, height, fill: '#ffffff' }));
+    targetGroup.appendChild(createSVGEl('path', { d: outerSVGPath, fill: '#000000', 'fill-rule': 'evenodd' }));
+  } else {
+    targetGroup.appendChild(createSVGEl('rect', { x: 0, y: 0, width, height, fill: '#000000' }));
+  }
+
+  const pathsGroup = createSVGEl('g', {
+    fill: 'none',
+    stroke: '#ffffff',
+    'stroke-width': pathWidth,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    ...(useSilhouette ? { 'clip-path': 'url(#explainer-shape-clip)' } : {}),
+  });
+  for (let i = 0; i < branches.length; i++) {
+    if (branches[i].length < 2) continue;
+    const pts = branches[i].map((id) => nodes[id]);
+    pathsGroup.appendChild(createSVGEl('path', { d: pointsToSmoothSVGPath(pts, subsample, tension) }));
+  }
+  targetGroup.appendChild(pathsGroup);
+
+  if (isAdaptive && adaptiveData) {
+    const ribbonsGroup = createSVGEl('g', {
+      fill: '#ffffff',
+      stroke: 'none',
+      ...(useSilhouette ? { 'clip-path': 'url(#explainer-shape-clip)' } : {}),
+    });
+    for (let i = 0; i < adaptiveData.ribbons.length; i++) {
+      ribbonsGroup.appendChild(createSVGEl('path', { d: adaptiveData.ribbons[i].d }));
+    }
+    targetGroup.appendChild(ribbonsGroup);
+  }
+}
+
+function updateExplainerCardText(info) {
+  if (!info || !explainerCard) return;
+  const { algoId, index, total, step } = info;
+  const ns = algoId || currentAlgo || 'voronoi';
+  if (explainerBadge) {
+    explainerBadge.textContent = t('explainer.stepBadge', { current: index + 1, total });
+  }
+  if (explainerTitle) {
+    explainerTitle.textContent = t(`explainer.${ns}.${step.id}Title`, step.meta);
+  }
+  if (explainerDesc) {
+    explainerDesc.textContent = t(`explainer.${ns}.${step.id}Desc`, step.meta);
+  }
+  if (btnExpPrev) btnExpPrev.disabled = index === 0;
+  if (btnExpNext) btnExpNext.disabled = index === total - 1;
+  if (explainerSteps) {
+    explainerSteps.querySelectorAll('.exp-seg').forEach((seg, i) => {
+      seg.classList.toggle('active', i === index);
+      seg.classList.toggle('done', i < index);
+    });
+  }
+}
+
+const EXP_ICON_PAUSE = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="0.9" /><rect x="9.3" y="2.5" width="3.2" height="11" rx="0.9" /></svg>';
+const EXP_ICON_PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M4.2 2.7a.7.7 0 0 1 1.05-.6l8.1 5.3a.7.7 0 0 1 0 1.2l-8.1 5.3a.7.7 0 0 1-1.05-.6V2.7z" /></svg>';
+const EXP_ICON_REPLAY = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6" /><path d="M3 2.8V6h3.2" /></svg>';
+
+function updateExplainerPlayButton() {
+  if (!btnExpPlay || !activeExplainer) return;
+  const { index, total } = activeExplainer.getCurrentStep();
+  let label, icon;
+  if (activeExplainer.isPlaying()) {
+    label = t('explainer.pause');
+    icon = EXP_ICON_PAUSE;
+  } else if (index === total - 1) {
+    label = t('explainer.replay');
+    icon = EXP_ICON_REPLAY;
+  } else {
+    label = t('explainer.play');
+    icon = EXP_ICON_PLAY;
+  }
+  btnExpPlay.innerHTML = icon;
+  btnExpPlay.setAttribute('title', label);
+  btnExpPlay.setAttribute('aria-label', label);
+}
+
+function startAlgorithmExplainer() {
+  stopAnimation();
+  const params = readParams();
+  const tracedBase = generateMazeForAlgo(currentAlgo, { ...params, recordTrace: true });
+  const maze = applyExitPlacement(tracedBase, params.shape, {
+    exitMode: getEffectiveExitMode(),
+    customEntryTarget,
+    customExitTarget,
+  });
+  baseMaze = tracedBase;
+  currentMaze = maze;
+  currentDualWalls = null;
+  currentAdaptiveRibbons = null;
+  if (svgFrame) svgFrame.classList.toggle('rect-frame', maze.isRect);
+  updateFooterPills(maze);
+
+  if (explainerCard) explainerCard.classList.remove('hidden');
+  setAnimateButtonState(true);
+
+  activeExplainer = createAlgorithmExplainer(currentAlgo, {
+    svgEl,
+    maze,
+    shape: params.shape,
+    trace: tracedBase.trace,
+    displayMode,
+    bgMode: getBgMode(),
+    dualWalls: displayMode === 'dual' ? getDualWallsForCurrentMaze() : null,
+    adaptiveRibbons: displayMode === 'adaptive' ? getAdaptiveRibbonsForCurrentMaze() : null,
+    renderFinalIntoGroup: (group) => renderFinalMazeIntoGroup(maze, group),
+    onStepChange: (info) => {
+      activeExplainerStep = info;
+      updateExplainerCardText(info);
+      if (info.showFinalMarkers) {
+        positionMarkers(maze);
+      } else {
+        markerIn.classList.add('hidden');
+        markerOut.classList.add('hidden');
+        const oldLeaders = svgEl.querySelector('#marker-leaders');
+        if (oldLeaders) oldLeaders.remove();
+      }
+    },
+    onStateChange: () => {
+      updateExplainerPlayButton();
+    },
+  });
+
+  // Build clickable progress segments matching this algorithm's chapter count (6 or 7)
+  if (explainerSteps) {
+    const count = activeExplainer.getStepCount();
+    explainerSteps.innerHTML = '';
+    for (let i = 0; i < count; i++) {
+      const seg = document.createElement('button');
+      seg.type = 'button';
+      seg.className = 'exp-seg';
+      seg.setAttribute('aria-label', `Step ${i + 1}`);
+      seg.addEventListener('click', () => {
+        if (activeExplainer) activeExplainer.goToStep(i);
+      });
+      explainerSteps.appendChild(seg);
+    }
+  }
+
+  activeExplainer.start();
+}
+
 function handleAnimateClick() {
-  if (animFrameId != null) {
+  if (animFrameId != null || activeExplainer != null) {
     if (currentMaze) renderMaze(currentMaze, { animate: false });
     return;
   }
-  if (currentMaze) {
-    renderMaze(currentMaze, { animate: true });
-  } else {
-    regenerate({ newSeed: false, animate: true });
-  }
+  startAlgorithmExplainer();
+}
+
+if (btnExpPrev) btnExpPrev.addEventListener('click', () => activeExplainer && activeExplainer.prev());
+if (btnExpNext) btnExpNext.addEventListener('click', () => activeExplainer && activeExplainer.next());
+if (btnExpPlay) btnExpPlay.addEventListener('click', () => activeExplainer && activeExplainer.togglePlay());
+if (btnExpClose) {
+  btnExpClose.addEventListener('click', () => {
+    if (currentMaze) renderMaze(currentMaze, { animate: false });
+    else stopAnimation();
+  });
 }
 
 btnGenerate.addEventListener('click', () => regenerate({ newSeed: true, animate: false }));

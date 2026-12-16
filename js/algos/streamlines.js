@@ -36,7 +36,10 @@ export function generateStreamlinesMaze(userParams = {}) {
     noiseScale,
     hugging,
     seed,
+    recordTrace = false,
   } = params;
+
+  const trace = recordTrace ? {} : null;
 
   const t0 = performance.now();
   const rng = createRNG(seed);
@@ -537,6 +540,26 @@ export function generateStreamlinesMaze(userParams = {}) {
     }
   }
 
+  if (trace) {
+    // Sample sparse flow field vectors strictly inside the silhouette for the explainer
+    const flowSamples = [];
+    const cols = 20;
+    const rows = Math.max(10, Math.round((height / width) * cols));
+    const stepX = width / (cols + 1);
+    const stepY = height / (rows + 1);
+    for (let r = 1; r <= rows; r++) {
+      const fy = r * stepY;
+      for (let c = 1; c <= cols; c++) {
+        const fx = c * stepX;
+        if (!shape.contains(fx, fy, margin * 0.8)) continue;
+        const theta = noise.fbm(fx * noiseScale, fy * noiseScale, 2) * Math.PI * 2.2;
+        flowSamples.push([fx, fy, Math.cos(theta), Math.sin(theta)]);
+      }
+    }
+    trace.flowSamples = flowSamples;
+    trace.packEndBranch = branches.length;
+  }
+
   // =========================================================================
   // STEP 3: Gap-Filling Pass (Tuck tight branches into any remaining pockets)
   // =========================================================================
@@ -579,6 +602,31 @@ export function generateStreamlinesMaze(userParams = {}) {
         break;
       }
     }
+  }
+
+  if (trace) {
+    trace.pocketEndBranch = branches.length;
+    // Snapshot original growth-order branches (subsampled slightly for fast 60fps SVG replay)
+    trace.growthBranches = branches.map((b) => {
+      const coords = [];
+      for (let i = 0; i < b.length; i += 2) {
+        const nd = nodes[b[i]];
+        coords.push(nd.x, nd.y);
+      }
+      if ((b.length - 1) % 2 !== 0 && b.length > 1) {
+        const last = nodes[b[b.length - 1]];
+        coords.push(last.x, last.y);
+      }
+      return new Float32Array(coords);
+    });
+    const forkRoots = [];
+    for (let i = 1; i < branches.length; i++) {
+      if (branches[i].length > 0) {
+        const rootNd = nodes[branches[i][0]];
+        forkRoots.push(rootNd.x, rootNd.y);
+      }
+    }
+    trace.forkRoots = new Float32Array(forkRoots);
   }
 
   // =========================================================================
@@ -702,5 +750,6 @@ export function generateStreamlinesMaze(userParams = {}) {
       coveragePct: Math.round(coveragePct * 10) / 10,
       elapsedMs: Math.round(elapsedMs),
     },
+    ...(trace ? { trace } : {}),
   };
 }

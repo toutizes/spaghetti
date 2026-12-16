@@ -56,7 +56,10 @@ export function generateElasticMaze(userParams = {}) {
     buckleForce,
     settleSteps,
     seed,
+    recordTrace = false,
   } = params;
+
+  const trace = recordTrace ? { snapshots: [] } : null;
 
   const t0 = performance.now();
   const rng = createRNG(seed);
@@ -345,11 +348,41 @@ export function generateElasticMaze(userParams = {}) {
     }
   }
 
+  function captureElasticSnapshot(stepNum, tag, prevCount) {
+    const n = pts.length;
+    const coords = new Float32Array(n * 2);
+    const edges = [];
+    const newTips = [];
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      coords[i * 2] = p.x;
+      coords[i * 2 + 1] = p.y;
+      if (i >= prevCount && p.nbrs.length === 1) {
+        newTips.push(p.x, p.y);
+      }
+      for (let k = 0; k < p.nbrs.length; k++) {
+        if (p.nbrs[k] > i) edges.push(i, p.nbrs[k]);
+      }
+    }
+    trace.snapshots.push({
+      step: stepNum,
+      tag,
+      coords,
+      edges: new Int32Array(edges),
+      newTips: new Float32Array(newTips),
+      nodeCount: n,
+    });
+  }
+
   // =========================================================================
   // STEP 2: Differential Growth Loop (Buckle + Extend Tips + Bud Forks + Relax)
   // =========================================================================
   const totalSteps = Math.max(20, growthSteps);
   const tipAngles = [0, 0.35, -0.35, 0.72, -0.72, 1.08, -1.08];
+  const snapInterval = Math.max(1, Math.floor(totalSteps / 12));
+  let lastSnapCount = pts.length;
+
+  if (trace) captureElasticSnapshot(0, 'spine', pts.length);
 
   for (let step = 0; step < totalSteps; step++) {
     const hash = new SpatialHash(repRadius);
@@ -505,6 +538,11 @@ export function generateElasticMaze(userParams = {}) {
 
     // 2D. Elastic physics relaxation step
     physicsStep(hash, false);
+
+    if (trace && ((step + 1) % snapInterval === 0 || step === totalSteps - 1)) {
+      captureElasticSnapshot(step + 1, 'grow', lastSnapCount);
+      lastSnapCount = pts.length;
+    }
   }
 
   // =========================================================================
@@ -550,6 +588,10 @@ export function generateElasticMaze(userParams = {}) {
     }
   }
 
+  if (trace) {
+    captureElasticSnapshot(totalSteps, 'preSettle', pts.length);
+  }
+
   // Final elastic settling without adding nodes so every black line equilibrates cleanly
   for (let s = 0; s < Math.max(5, settleSteps); s++) {
     const hash = new SpatialHash(repRadius);
@@ -587,6 +629,10 @@ export function generateElasticMaze(userParams = {}) {
         return false;
       });
     }
+  }
+
+  if (trace) {
+    captureElasticSnapshot(totalSteps + settleSteps, 'postSettle', pts.length);
   }
 
   // =========================================================================
@@ -772,5 +818,6 @@ export function generateElasticMaze(userParams = {}) {
       coveragePct: Math.round(coveragePct * 10) / 10,
       elapsedMs: Math.round(elapsedMs),
     },
+    ...(trace ? { trace } : {}),
   };
 }
